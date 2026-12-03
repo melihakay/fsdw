@@ -21,6 +21,7 @@ third_party/Open-Car-Dynamics/
 # Runs, recordings, datasets, engines (never commit)
 runs/
 *.mcap
+*.rrd
 *.plan
 *.onnx
 datasets/

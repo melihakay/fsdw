@@ -1,11 +1,12 @@
 """Lightweight local Web UI and REST API over the `runs/` directory (`fsw ui`).
 
-Zero external database or Node dependencies (< 20 MB RAM):
+Zero external database or Node dependencies:
   - GET /                   Dashboard (Vehicle vs Sim runs side-by-side + Benchmarks)
   - GET /runs               List/filter runs (?source=&track=&discipline=)
   - GET /runs/{id}          Run metadata + metrics JSON
   - GET /runs/{id}/report   Embedded static HTML run report
-  - GET /runs/{id}/mcap     Download/stream run.mcap (CORS-enabled for Lichtblick)
+  - GET /runs/{id}/rrd      On-demand Rerun 3D recording (.rrd, CORS + Range)
+  - GET /runs/{id}/mcap     Download/stream run.mcap (CORS + Range)
   - GET /benchmarks         List local benchmark suites
 """
 
@@ -56,7 +57,15 @@ def discover_benchmarks(runs_dir: Path) -> list[dict[str, Any]]:
     return suites
 
 
-def _render_dashboard(runs: dict[str, dict[str, Any]], suites: list[dict[str, Any]], host_url: str) -> str:
+def _render_dashboard(
+    runs: dict[str, dict[str, Any]],
+    suites: list[dict[str, Any]],
+    host_url: str,
+    rerun_port: int | None = None,
+) -> str:
+    parsed_host = urllib.parse.urlparse(host_url)
+    hostname = parsed_host.hostname or "127.0.0.1"
+
     def _row(r: dict[str, Any]) -> str:
         meta = r["metadata"]
         m = r["metrics"].get("stack", {})
@@ -73,15 +82,17 @@ def _render_dashboard(runs: dict[str, dict[str, Any]], suites: list[dict[str, An
         elapsed = m.get("elapsed_time_s")
         time_s = f"{elapsed:.3f} s" if isinstance(elapsed, (int, float)) else "-"
         report_link = f'<a href="/runs/{rid}/report">Report</a>' if r["has_report"] else "-"
-        mcap_url = urllib.parse.quote(f"{host_url}/runs/{rid}/mcap", safe="")
-        lb_link = (
-            f'<a href="https://lichtblick-suite.github.io/lichtblick/?ds=remote-file&ds.url={mcap_url}" target="_blank">Lichtblick</a>'
-            if r["has_mcap"]
-            else "-"
-        )
+        rrd_url = urllib.parse.quote(f"{host_url}/runs/{rid}/rrd", safe="")
+        if r["has_mcap"] and rerun_port:
+            rerun_link = f'<a href="http://{hostname}:{rerun_port}/?url={rrd_url}" target="_blank">Rerun 3D</a>'
+        elif r["has_mcap"]:
+            rerun_link = f'<a href="https://app.rerun.io/version/latest/?url={rrd_url}" target="_blank">Rerun 3D</a>'
+        else:
+            rerun_link = "-"
+        mcap_link = f'<a href="/runs/{rid}/mcap">MCAP</a>' if r["has_mcap"] else "-"
         return (
             f"<tr><td><code>{rid}</code></td><td>{track}</td><td>{disc}</td>"
-            f"<td>{time_s}</td><td>{badge}</td><td>{report_link} · {lb_link}</td></tr>"
+            f"<td>{time_s}</td><td>{badge}</td><td>{report_link} · {rerun_link} · {mcap_link}</td></tr>"
         )
 
     veh_rows = [_row(r) for r in runs.values() if r["metadata"].get("source") == "vehicle"]
@@ -147,7 +158,12 @@ def _render_dashboard(runs: dict[str, dict[str, Any]], suites: list[dict[str, An
 """
 
 
-def create_server(runs_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
+def create_server(
+    runs_dir: Path,
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    rerun_port: int | None = None,
+) -> ThreadingHTTPServer:
     resolved_dir = Path(runs_dir).resolve()
 
     class FswHandler(BaseHTTPRequestHandler):
@@ -163,15 +179,59 @@ def create_server(runs_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> 
             self.end_headers()
             self.wfile.write(data)
 
-        def _send_bytes(self, data: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
+        def _send_bytes(
+            self,
+            data: bytes,
+            content_type: str,
+            status: int = HTTPStatus.OK,
+            head_only: bool = False,
+            allow_range: bool = False,
+        ) -> None:
+            total = len(data)
+            range_hdr = self.headers.get("Range") if allow_range else None
+            if range_hdr and range_hdr.startswith("bytes="):
+                spec = range_hdr[6:].split(",", 1)[0].strip()
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+                end = min(end, total - 1)
+                if start <= end < total:
+                    chunk = data[start : end + 1]
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    if not head_only:
+                        self.wfile.write(chunk)
+                    return
+
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Content-Length", str(len(data)))
+            if allow_range:
+                self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(total))
             self.end_headers()
-            self.wfile.write(data)
+            if not head_only:
+                self.wfile.write(data)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
+            self.end_headers()
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._handle_get(head_only=True)
 
         def do_GET(self) -> None:  # noqa: N802
+            self._handle_get(head_only=False)
+
+        def _handle_get(self, head_only: bool = False) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
@@ -180,8 +240,10 @@ def create_server(runs_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> 
             if path == "/":
                 suites = discover_benchmarks(resolved_dir)
                 host_hdr = self.headers.get("Host", f"{host}:{self.server.server_port}")
-                body = _render_dashboard(runs, suites, f"http://{host_hdr}").encode("utf-8")
-                self._send_bytes(body, "text/html; charset=utf-8")
+                body = _render_dashboard(
+                    runs, suites, f"http://{host_hdr}", rerun_port=rerun_port
+                ).encode("utf-8")
+                self._send_bytes(body, "text/html; charset=utf-8", head_only=head_only)
                 return
 
             if path == "/runs":
@@ -217,13 +279,69 @@ def create_server(runs_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> 
                     return
                 if parts[1] == "report" and r["has_report"]:
                     data = (Path(r["run_dir"]) / "report.html").read_bytes()
-                    self._send_bytes(data, "text/html; charset=utf-8")
+                    self._send_bytes(data, "text/html; charset=utf-8", head_only=head_only)
                     return
                 if parts[1] == "mcap" and r["has_mcap"]:
                     data = (Path(r["run_dir"]) / "run.mcap").read_bytes()
-                    self._send_bytes(data, "application/octet-stream")
+                    self._send_bytes(
+                        data, "application/octet-stream", head_only=head_only, allow_range=True
+                    )
+                    return
+                if parts[1] == "rrd" and r["has_mcap"]:
+                    run_dir_p = Path(r["run_dir"])
+                    rrd_p = run_dir_p / "run.rrd"
+                    if not rrd_p.exists():
+                        try:
+                            from fsw.rerun_viewer import export_run_to_rrd
+
+                            export_run_to_rrd(run_dir_p, rrd_p)
+                        except Exception as exc:
+                            self._send_json(
+                                {"error": f"Failed to export Rerun .rrd: {exc}"},
+                                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                            )
+                            return
+                    data = rrd_p.read_bytes()
+                    self._send_bytes(
+                        data, "application/octet-stream", head_only=head_only, allow_range=True
+                    )
                     return
 
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     return ThreadingHTTPServer((host, port), FswHandler)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="FS Workbench lightweight local Web UI")
+    parser.add_argument("--runs", type=Path, default=Path(__file__).resolve().parents[2] / "runs")
+    parser.add_argument("--host", type=str, default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--rerun-port", type=int, default=9090, help="Self-hosted Rerun web viewer port (0 to disable)")
+    args = parser.parse_args()
+
+    rerun_proc = None
+    active_rerun_port: int | None = None
+    if args.rerun_port > 0:
+        try:
+            from fsw.rerun_viewer import start_rerun_web_viewer
+
+            rerun_proc = start_rerun_web_viewer(bind=args.host, port=args.rerun_port)
+            if rerun_proc is not None:
+                active_rerun_port = args.rerun_port
+                print(f"Rerun Web Viewer listening on http://{args.host}:{args.rerun_port}", flush=True)
+        except Exception:
+            pass
+
+    srv = create_server(args.runs.resolve(), host=args.host, port=args.port, rerun_port=active_rerun_port)
+    print(f"FS Workbench UI listening on http://{args.host}:{args.port} (runs={args.runs.resolve()})", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        if rerun_proc is not None:
+            rerun_proc.terminate()

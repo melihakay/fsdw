@@ -130,7 +130,7 @@ def render_html_report(
   <p>Track: <code>{track_name}</code> · Discipline: <code>{discipline}</code> ·
      Mode: <code>{html.escape(metadata['drive_mode'])}</code> / <code>{html.escape(metadata['clock'])}</code> ·
      Seed: <code>{metadata['scenario']['seed']}</code> ·
-     MCAP: <code>{mcap_name}</code> (open in Lichtblick)</p>
+     MCAP: <code>{mcap_name}</code> (view in Rerun)</p>
 
   <div class="grid">
     <div class="card"><div class="label">Status</div><div class="val">{html.escape(summary['status'])}</div></div>

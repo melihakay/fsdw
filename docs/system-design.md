@@ -393,11 +393,11 @@ Ground truth exists only for sim runs; car runs are scored on lap times, penalti
 **Not rebuilt here**
 
 - Training experiment tracking stays in MLflow.
-- Bag playback uses Lichtblick (MPL-2.0), embedded.
+- Bag playback uses Rerun (MIT / Apache-2.0), embedded via its self-hosted WebAssembly web viewer (with native MCAP support; MCAP stays the canonical recording format so desktop Lichtblick/Foxglove also works).
 
 **Deployment**
 
-- Phases 1–2 need no services: the CLI writes a static HTML report per run with a link to open the MCAP in Lichtblick. From Phase 3, self-hosted per team: one `docker compose` with simulator, orchestrator, Postgres, object store, web app and job runner (a simple queue; Ray only if training jobs need it).
+- Phases 1–2 need no services: the CLI writes a static HTML report per run and exports/streams runs to the self-hosted Rerun web viewer. From Phase 3, self-hosted per team: one `docker compose` with simulator, orchestrator, Postgres, object store, web app and job runner (a simple queue; Ray only if training jobs need it).
 - Optional community instance with a public leaderboard; submitted containers run sandboxed with compute quotas.
 
 ## Interfaces
@@ -678,7 +678,7 @@ Work starts with a frozen interface and a headless core that needs no CARLA; ser
 | 0 · Foundations | Interface spec v1 (`fsw_msgs`, topic map, vehicle profile, run metadata, track and rules formats) reviewed with 1–2 partner teams; repository, CI on amd64 and arm64, Jazzy and Humble base images; CARLA benchmark on the dev machine; multi-arch image smoke test on a real Orin with JetPack 7.2; contact PacSim, ForzaETH (R-CARLA), Atlas Racing and eufs maintainers | Spec v1 tagged; benchmark numbers recorded |
 | 1 · Headless core | Open-Car-Dynamics behind PacSim's `IVehicleModel`; orchestrator with step-synced and paced clocks and deadline logging; race control (missions, AS state machine, timing, penalties, FSG rules YAML first); IMU, wheel-speed and GNSS/INS models; body motion; mesh LiDAR ray-caster; manual and auto-follow driving; mock perception and mock state; recording profiles; `fsw` CLI and static HTML report; reference stack; CI benchmark | Reference stack completes trackdrive in CI with identical results on two machines |
 | 2 · Cameras and assets | FS car and cone models (Blender to UE5); test-area map and clutter set; CARLA camera bridge on the C++ client with post-processing and 6-DOF pose sync; mesh/CARLA scene consistency test; domain randomisation; dataset jobs with manifests and FSOCO-compatible export; fault injection | Labelled camera + LiDAR dataset exported; reference stack drives on rendered sensors |
-| 3 · Car runs and platform | `fsw upload` with pre-ingest audit; Postgres, object store and web UI with embedded Lichtblick; twin tracks from layouts or team SLAM maps; log replay; open-loop dynamics check; SysID manoeuvre checklist and fitting script | First sim-vs-real report from a real test day |
+| 3 · Car runs and platform | `fsw upload` with pre-ingest audit; Postgres, object store and web UI with embedded Rerun viewer; twin tracks from layouts or team SLAM maps; log replay; open-loop dynamics check; SysID manoeuvre checklist and fitting script | First sim-vs-real report from a real test day |
 | 4 · Gymnasium environment | pybind11 bindings to dynamics and race control; vectorised Gymnasium env without ROS 2; reward terms; policy packaging; MLflow link | A trained policy is benchmarked like any stack |
 | 5 · Jetson and CAN | Real-time clock mode with PTP or chrony; network presets with DDS configs and compressed camera transport; ECU emulator framework (plugin API, DBC codec, bus timing, vcan and USB-CAN, reference ECU with sample DBC, CAN-log replay test); latency profiles for SIL | A Jetson runs the reference stack over Ethernet and CAN in real time, with timing scores recorded |
 | 6 · Community benchmark | Public and hidden track suites; leaderboard; sandboxed container runs with quotas | Started only once at least two external teams use and help maintain the workbench |
@@ -701,7 +701,7 @@ The biggest risks are rendering performance, proving realism, and keeping mainta
 | "Realistic" is unproven without real data | Teams distrust results | Validation dataset from a real FS car: skidpad and step-steer logs, LiDAR scans of cones, static GNSS log; publish the comparison |
 | Two distros double the ROS-facing build and test matrix | More CI and maintenance; drift between distro builds | Only the simulator images and fsw\_msgs are built for both, from one source and one CI matrix; Humble team images are team-maintained |
 | Maintainers graduate (what stalled FSDS) | Project stalls | Maintainers from several teams; release process; collaborate with PacSim, Atlas Racing (HydrakonSim) and eufs |
-| Licences | Redistribution blocked | Confirmed permissive: PacSim MIT, Open-Car-Dynamics Apache-2.0, Lichtblick MPL-2.0, CARLA code MIT and assets CC-BY; TTC tyre data never shipped |
+| Licences | Redistribution blocked | Confirmed permissive: PacSim MIT, Open-Car-Dynamics Apache-2.0, Rerun MIT/Apache-2.0, CARLA code MIT and assets CC-BY; TTC tyre data never shipped |
 | CARLA rendering is not bit-exact | Runs not perfectly reproducible | Seeded noise and full configs recorded; determinism promised for the headless core only |
 | Running other teams' containers on a community instance | Security and cost | Sandboxing, network isolation, compute quotas |
 | Team ECU emulations drift from the real ECU | CAN-in-the-loop results mislead | Emulators driven by the team's real DBC; CI replays a real CAN log against the emulator |
@@ -712,6 +712,6 @@ The biggest risks are rendering performance, proving realism, and keeping mainta
 
 - [ ] Does CARLA 1.0's gyro read zero with physics off? (Irrelevant if the IMU always comes from dynamics, but affects CARLA's own sensor list.)
 - [ ] Which FS teams will co-own the interface spec?
-- [ ] Bag viewer decided: Lichtblick (MPL-2.0). Verify its live-streaming protocol before adding live UI streaming.
+- [x] Bag viewer decided: Rerun (MIT / Apache-2.0, native MCAP support + self-hosted WASM web viewer). Verify live-streaming throughput over gRPC before adding live UI streaming.
 - [ ] Exact LiDAR presets to ship first (most common FS sensors).
 - [ ] Hosting and funding for a community benchmark instance.

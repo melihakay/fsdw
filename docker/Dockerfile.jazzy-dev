@@ -21,8 +21,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-ament-cmake-xmllint \
     ros-jazzy-ament-lint-auto \
     ros-jazzy-rosbag2-storage-mcap \
-    && pip3 install --break-system-packages --no-cache-dir "mcap>=1.1.1" "zstandard>=0.21" \
     && rm -rf /var/lib/apt/lists/*
+
+RUN pip3 install --break-system-packages --no-cache-dir --ignore-installed psutil \
+    "mcap>=1.1.1" "zstandard>=0.21" "rerun-sdk>=0.40"
 
 WORKDIR /ws
 

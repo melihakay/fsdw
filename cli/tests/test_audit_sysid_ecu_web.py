@@ -246,7 +246,7 @@ def test_local_web_ui_endpoints(tmp_path: Path) -> None:
             assert resp.status == 200
             assert "r-2026-12-03-web-sim" in body
             assert "r-2026-12-03-web-car" in body
-            assert "lichtblick" in body.lower()
+            assert "rerun" in body.lower()
 
         with urllib.request.urlopen(f"{base}/runs?source=vehicle") as resp:
             runs = json.loads(resp.read().decode("utf-8"))
@@ -256,6 +256,17 @@ def test_local_web_ui_endpoints(tmp_path: Path) -> None:
             assert resp.headers.get("Access-Control-Allow-Origin") == "*"
             raw = resp.read()
             assert raw[:8] == b"\x89MCAP0\r\n"
+
+        try:
+            import rerun  # noqa: F401
+
+            with urllib.request.urlopen(f"{base}/runs/r-2026-12-03-web-sim/rrd") as resp:
+                assert resp.status == 200
+                assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+                rrd_raw = resp.read()
+                assert len(rrd_raw) > 1000 and rrd_raw[:4] == b"RRF2"
+        except ImportError:
+            pass
     finally:
         srv.shutdown()
         srv.server_close()

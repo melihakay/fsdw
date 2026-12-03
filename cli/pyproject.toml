@@ -15,6 +15,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+viewer = [
+    "rerun-sdk>=0.40",
+]
 rl = [
     "gymnasium>=0.29",
     "numpy>=1.24",

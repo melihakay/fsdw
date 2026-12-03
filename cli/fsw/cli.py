@@ -94,10 +94,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_replay.add_argument("--dynamics", type=str, default=None, help="Dynamics backend override")
 
-    p_ui = sub.add_parser("ui", help="Start lightweight local Web UI & REST API over runs/")
+    p_ui = sub.add_parser("ui", help="Start lightweight local Web UI & self-hosted Rerun viewer over runs/")
     p_ui.add_argument("--runs", type=Path, default=REPO_ROOT / "runs", help="Runs directory")
     p_ui.add_argument("--host", type=str, default="127.0.0.1")
     p_ui.add_argument("--port", type=int, default=8080)
+    p_ui.add_argument("--rerun-port", type=int, default=9090, help="Self-hosted Rerun web viewer port (0 to disable)")
+
+    p_view = sub.add_parser("view", help="Export a run directory to Rerun .rrd")
+    p_view.add_argument("run_dir", type=Path, help="Path to run directory containing run.mcap")
+    p_view.add_argument("--out", type=Path, default=None, help="Output .rrd path")
 
     args = parser.parse_args(argv)
 
@@ -187,15 +192,36 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0
 
+    if args.cmd == "view":
+        from fsw.rerun_viewer import export_run_to_rrd
+
+        rrd_path = export_run_to_rrd(args.run_dir.resolve(), args.out)
+        print(f"Exported Rerun recording: {rrd_path}")
+        return 0
+
     if args.cmd == "ui":
-        srv = create_server(args.runs.resolve(), host=args.host, port=args.port)
-        print(f"FS Workbench UI listening on http://{args.host}:{args.port} (runs={args.runs.resolve()})")
+        rerun_proc = None
+        active_rerun_port = None
+        if args.rerun_port > 0:
+            try:
+                from fsw.rerun_viewer import start_rerun_web_viewer
+
+                rerun_proc = start_rerun_web_viewer(bind=args.host, port=args.rerun_port)
+                if rerun_proc is not None:
+                    active_rerun_port = args.rerun_port
+                    print(f"Rerun Web Viewer listening on http://{args.host}:{args.rerun_port}", flush=True)
+            except Exception:
+                pass
+        srv = create_server(args.runs.resolve(), host=args.host, port=args.port, rerun_port=active_rerun_port)
+        print(f"FS Workbench UI listening on http://{args.host}:{args.port} (runs={args.runs.resolve()})", flush=True)
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             srv.server_close()
+            if rerun_proc is not None:
+                rerun_proc.terminate()
         return 0
 
     return 1
