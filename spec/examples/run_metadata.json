@@ -1,0 +1,47 @@
+{
+  "run_id": "r-2026-12-03-0001",
+  "spec_version": "0.1.0",
+  "created_at": "2026-12-03T18:30:00Z",
+  "source": "sim",
+  "loop": "sil",
+  "clock": "step_synced",
+  "ros_distro": "jazzy",
+  "drive_mode": "auto_follow",
+  "perception_mode": "raw",
+  "ecu": "ros",
+  "recording": "ci_minimal",
+  "camera_transport": "none",
+  "stack": {
+    "name": "fsw-reference-stack",
+    "git_sha": "943b59d",
+    "image_digest": {
+      "amd64": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "vehicle_profile": {
+    "id": "reference/fsw-car-2026",
+    "version": 1
+  },
+  "scenario": {
+    "track": "fsg-acceleration-75m",
+    "discipline": "acceleration",
+    "rules": "FSG-2026",
+    "weather": "clear",
+    "seed": 7,
+    "faults": []
+  },
+  "platform": {
+    "arch": "amd64",
+    "cpu": "AMD Ryzen 5 3600X"
+  },
+  "simulator": {
+    "version": "0.1.0",
+    "dynamics": "open-car-dynamics",
+    "lidar_raycaster": "none",
+    "carla": null
+  },
+  "artifacts": {
+    "mcap": "runs/r-2026-12-03-0001/run.mcap",
+    "report": "runs/r-2026-12-03-0001/report.html"
+  }
+}

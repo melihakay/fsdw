@@ -1,0 +1,173 @@
+openapi: 3.1.0
+info:
+  title: FS Workbench Platform API
+  version: 0.1.0
+  description: >
+    Draft REST API for managing runs, artifacts, simulation/benchmark jobs,
+    datasets, and stack versions (implemented in Phase 3; wrapped by the fsw CLI).
+paths:
+  /runs:
+    get:
+      summary: List and filter runs
+      parameters:
+        - name: source
+          in: query
+          schema:
+            type: string
+            enum: [sim, vehicle]
+        - name: stack
+          in: query
+          schema:
+            type: string
+          description: Stack git SHA or name filter
+        - name: track
+          in: query
+          schema:
+            type: string
+        - name: discipline
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 500
+      responses:
+        "200":
+          description: Matching run metadata records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "../schemas/run_metadata.schema.json"
+    post:
+      summary: Register a new run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../schemas/run_metadata.schema.json"
+      responses:
+        "201":
+          description: Run registered
+          content:
+            application/json:
+              schema:
+                $ref: "../schemas/run_metadata.schema.json"
+
+  /runs/{id}/artifacts:
+    put:
+      summary: Upload run artifacts (MCAP recording, HTML report)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Artifact stored and pre-ingest audit queued
+
+  /jobs:
+    post:
+      summary: Start a simulation run, benchmark suite, dataset export, or log replay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, spec_version]
+              properties:
+                kind:
+                  type: string
+                  enum: [sim_run, benchmark, dataset, replay]
+                spec_version:
+                  type: string
+                vehicle_profile:
+                  type: string
+                stack_image:
+                  type: string
+                track:
+                  type: string
+                suite:
+                  type: string
+                seed:
+                  type: integer
+      responses:
+        "202":
+          description: Job accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, status]
+                properties:
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [queued, running, completed, failed]
+
+  /benchmarks/{suite}:
+    get:
+      summary: Retrieve benchmark scores per stack version and discipline
+      parameters:
+        - name: suite
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Suite leaderboard and per-discipline scores
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [suite, results]
+                properties:
+                  suite:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      type: object
+
+  /datasets:
+    get:
+      summary: Browse exported synthetic datasets and manifests
+      responses:
+        "200":
+          description: Dataset manifest list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+
+  /stack-versions:
+    get:
+      summary: Browse registered stack versions and image digests
+      responses:
+        "200":
+          description: Stack versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object

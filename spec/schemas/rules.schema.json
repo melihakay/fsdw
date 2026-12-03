@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fsw.dev/schemas/v0.1.0/rules.schema.json",
+  "title": "FS Workbench Competition Rules",
+  "description": "Competition-specific penalties, timeouts, stop-after-finish criteria, and discipline scoring parameters.",
+  "type": "object",
+  "required": [
+    "spec_version",
+    "competition",
+    "year",
+    "cone_geometry",
+    "disciplines"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "competition": {
+      "type": "string",
+      "enum": ["FSG", "FSUK", "FS-AI", "custom"]
+    },
+    "year": {
+      "type": "integer",
+      "minimum": 2020,
+      "maximum": 2100
+    },
+    "handbook_ref": {
+      "type": "string"
+    },
+    "cone_geometry": {
+      "type": "object",
+      "required": ["small_radius_m", "small_height_m", "large_radius_m", "large_height_m"],
+      "additionalProperties": false,
+      "properties": {
+        "small_radius_m": { "type": "number", "exclusiveMinimum": 0 },
+        "small_height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "large_radius_m": { "type": "number", "exclusiveMinimum": 0 },
+        "large_height_m": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "disciplines": {
+      "type": "object",
+      "required": ["acceleration", "skidpad", "autocross", "trackdrive"],
+      "additionalProperties": false,
+      "properties": {
+        "acceleration": { "$ref": "#/$defs/timed_discipline" },
+        "skidpad": { "$ref": "#/$defs/timed_discipline" },
+        "autocross": { "$ref": "#/$defs/timed_discipline" },
+        "trackdrive": { "$ref": "#/$defs/timed_discipline" },
+        "ebs_test": {
+          "type": "object",
+          "required": ["min_trigger_speed_m_s", "max_stopping_distance_m", "timeout_s"],
+          "additionalProperties": false,
+          "properties": {
+            "min_trigger_speed_m_s": { "type": "number", "exclusiveMinimum": 0 },
+            "max_stopping_distance_m": { "type": "number", "exclusiveMinimum": 0 },
+            "timeout_s": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "inspection": {
+          "type": "object",
+          "required": ["required_state_sequence", "timeout_s"],
+          "additionalProperties": false,
+          "properties": {
+            "required_state_sequence": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "string",
+                "enum": ["AS_OFF", "AS_READY", "AS_DRIVING", "AS_EMERGENCY", "AS_FINISHED"]
+              }
+            },
+            "timeout_s": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "timed_discipline": {
+      "type": "object",
+      "required": [
+        "laps",
+        "cone_hit_penalty_s",
+        "off_course_penalty_s",
+        "dnf_timeout_s",
+        "stop_after_finish"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "laps": { "type": "integer", "minimum": 1 },
+        "separate_exploration_lap": { "type": "boolean" },
+        "cone_hit_penalty_s": { "type": "number", "minimum": 0 },
+        "off_course_penalty_s": { "type": "number", "minimum": 0 },
+        "off_course_is_dnf": { "type": "boolean" },
+        "dnf_timeout_s": { "type": "number", "exclusiveMinimum": 0 },
+        "max_points": { "type": "number", "minimum": 0 },
+        "stop_after_finish": {
+          "type": "object",
+          "required": ["required", "max_distance_m", "max_time_s", "max_speed_m_s"],
+          "additionalProperties": false,
+          "properties": {
+            "required": { "type": "boolean" },
+            "max_distance_m": { "type": "number", "minimum": 0 },
+            "max_time_s": { "type": "number", "minimum": 0 },
+            "max_speed_m_s": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}

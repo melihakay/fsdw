@@ -1,0 +1,51 @@
+spec_version: "0.1.0"
+profile: reference/fsw-car-2026
+version: 1
+ros_distro: jazzy
+
+compute:
+  target: x86_64-dev
+  compute_budget_ms: 50.0
+  network_preset: mock
+
+sensors:
+  - name: lidar_main
+    type: lidar
+    model: hesai-at128
+    rate_hz: 10
+    extrinsics: { x: 1.65, y: 0.0, z: 0.35, roll: 0.0, pitch: 0.0, yaw: 0.0 }
+  - name: imu_main
+    type: imu
+    rate_hz: 500
+    extrinsics: { x: 0.75, y: 0.0, z: 0.25, roll: 0.0, pitch: 0.0, yaw: 0.0 }
+    noise:
+      gyro_arw: 0.0002
+      gyro_bias_rw: 0.00001
+      accel_vrw: 0.002
+      accel_bias_rw: 0.0001
+  - name: gnss_main
+    type: gnss
+    rate_hz: 20
+    rtk: true
+    dual_antenna_heading: true
+    lever_arm: { x: 0.20, y: 0.0, z: 1.00 }
+
+dynamics:
+  backend: open-car-dynamics
+  parameters: params/fsw-reference-car.yaml
+  tyre: params/tyre-generic-mf52.yaml
+
+actuation:
+  steering_delay_ms: 25.0
+  brake_delay_ms: 35.0
+  drive_delay_ms: 15.0
+  max_steering_angle_rad: 0.45
+  max_steering_rate_rad_s: 2.5
+  max_accel_m_s2: 12.0
+  max_decel_m_s2: 18.0
+  max_drive_torque_nm: 600.0
+
+ecu:
+  mode: ros
+
+recording_profile: ci_minimal

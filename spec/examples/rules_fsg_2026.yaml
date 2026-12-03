@@ -1,0 +1,77 @@
+spec_version: "0.1.0"
+competition: FSG
+year: 2026
+handbook_ref: "FSG Rules 2026 (draft defaults; verify against published handbook)"
+
+cone_geometry:
+  small_radius_m: 0.114
+  small_height_m: 0.325
+  large_radius_m: 0.1425
+  large_height_m: 0.505
+
+disciplines:
+  acceleration:
+    laps: 1
+    cone_hit_penalty_s: 2.0
+    off_course_penalty_s: 0.0
+    off_course_is_dnf: true
+    dnf_timeout_s: 25.0
+    max_points: 75.0
+    stop_after_finish:
+      required: true
+      max_distance_m: 100.0
+      max_time_s: 15.0
+      max_speed_m_s: 0.1
+
+  skidpad:
+    laps: 4
+    cone_hit_penalty_s: 0.125
+    off_course_penalty_s: 0.0
+    off_course_is_dnf: true
+    dnf_timeout_s: 60.0
+    max_points: 75.0
+    stop_after_finish:
+      required: true
+      max_distance_m: 30.0
+      max_time_s: 15.0
+      max_speed_m_s: 0.1
+
+  autocross:
+    laps: 1
+    cone_hit_penalty_s: 2.0
+    off_course_penalty_s: 10.0
+    off_course_is_dnf: false
+    dnf_timeout_s: 180.0
+    max_points: 100.0
+    stop_after_finish:
+      required: true
+      max_distance_m: 30.0
+      max_time_s: 15.0
+      max_speed_m_s: 0.1
+
+  trackdrive:
+    laps: 10
+    separate_exploration_lap: true
+    cone_hit_penalty_s: 2.0
+    off_course_penalty_s: 10.0
+    off_course_is_dnf: false
+    dnf_timeout_s: 600.0
+    max_points: 200.0
+    stop_after_finish:
+      required: true
+      max_distance_m: 30.0
+      max_time_s: 15.0
+      max_speed_m_s: 0.1
+
+  ebs_test:
+    min_trigger_speed_m_s: 11.11
+    max_stopping_distance_m: 10.0
+    timeout_s: 30.0
+
+  inspection:
+    required_state_sequence:
+      - AS_OFF
+      - AS_READY
+      - AS_DRIVING
+      - AS_FINISHED
+    timeout_s: 60.0

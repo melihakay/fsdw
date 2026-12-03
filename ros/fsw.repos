@@ -1,0 +1,7 @@
+# External ROS 2 repositories imported into ros/src via vcstool.
+# Update the URL below once the standalone fsw_msgs GitHub repository is created.
+repositories:
+  fsw_msgs:
+    type: git
+    url: https://github.com/OWNER/fsw_msgs.git
+    version: main

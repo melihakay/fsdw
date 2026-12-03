@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fsw.dev/schemas/v0.1.0/run_metadata.schema.json",
+  "title": "FS Workbench Run Metadata",
+  "description": "Immutable provenance record stored alongside every simulation, compute-in-the-loop, or real-vehicle MCAP recording.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "spec_version",
+    "source",
+    "loop",
+    "clock",
+    "ros_distro",
+    "drive_mode",
+    "perception_mode",
+    "ecu",
+    "recording",
+    "stack",
+    "vehicle_profile",
+    "scenario",
+    "platform",
+    "artifacts"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^r-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-zA-Z_-]+$",
+      "description": "Unique run identifier, e.g. r-2027-04-12-0031"
+    },
+    "spec_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["sim", "vehicle"]
+    },
+    "loop": {
+      "type": "string",
+      "enum": ["sil", "compute", "vehicle"]
+    },
+    "clock": {
+      "type": "string",
+      "enum": ["step_synced", "paced", "realtime"]
+    },
+    "ros_distro": {
+      "type": "string",
+      "enum": ["jazzy", "humble"]
+    },
+    "drive_mode": {
+      "type": "string",
+      "enum": ["manual", "auto_follow", "autonomous"]
+    },
+    "perception_mode": {
+      "type": "string",
+      "enum": ["raw", "mock_perception", "mock_state"]
+    },
+    "ecu": {
+      "type": "string",
+      "enum": ["ros", "can"]
+    },
+    "recording": {
+      "type": "string",
+      "enum": ["ci_minimal", "debug_compressed", "dataset_full"]
+    },
+    "camera_transport": {
+      "type": "string",
+      "enum": ["none", "raw", "jpeg", "h264"]
+    },
+    "stack": {
+      "type": "object",
+      "required": ["git_sha"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "git_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$"
+        },
+        "image_digest": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Map of arch (amd64, arm64) to sha256 image digest"
+        }
+      }
+    },
+    "vehicle_profile": {
+      "type": "object",
+      "required": ["id", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string" }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "required": ["track", "discipline", "seed"],
+      "additionalProperties": false,
+      "properties": {
+        "track": { "type": "string", "minLength": 1 },
+        "discipline": {
+          "type": "string",
+          "enum": ["acceleration", "skidpad", "autocross", "trackdrive", "ebs_test", "inspection", "manual"]
+        },
+        "rules": { "type": "string" },
+        "weather": { "type": "string" },
+        "seed": { "type": "integer", "minimum": 0 },
+        "faults": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "required": ["arch"],
+      "additionalProperties": false,
+      "properties": {
+        "arch": { "type": "string", "enum": ["amd64", "arm64"] },
+        "cpu": { "type": "string" },
+        "gpu": { "type": "string" },
+        "driver": { "type": "string" },
+        "jetpack": { "type": "string" },
+        "tensorrt": { "type": "string" }
+      }
+    },
+    "simulator": {
+      "type": "object",
+      "required": ["version", "dynamics"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "type": "string" },
+        "dynamics": { "type": "string" },
+        "lidar_raycaster": { "type": "string" },
+        "carla": { "type": ["string", "null"] }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "required": ["mcap"],
+      "additionalProperties": false,
+      "properties": {
+        "mcap": { "type": "string", "minLength": 1 },
+        "report": { "type": "string" },
+        "mcap_sha256": { "type": "string" }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "required": ["passed"],
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "warnings": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  spec-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fsw
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install validation dependencies
+        run: pip install --no-cache-dir pyyaml jsonschema
+
+      - name: Validate interface spec schemas and examples
+        run: python3 spec/validate.py

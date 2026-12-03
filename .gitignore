@@ -8,10 +8,14 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# C++ / ROS 2 colcon
+# C++ / ROS 2 colcon & external workspace checkouts
 build/
 install/
 log/
+ros/build/
+ros/install/
+ros/log/
+ros/src/fsw_msgs/
 
 # Runs, recordings, datasets, engines (never commit)
 runs/

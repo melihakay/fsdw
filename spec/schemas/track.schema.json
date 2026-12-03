@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fsw.dev/schemas/v0.1.0/track.schema.json",
+  "title": "FS Workbench Track Definition",
+  "description": "Canonical track layout used simultaneously by the headless LiDAR mesh builder, race control, and CARLA scene builder.",
+  "type": "object",
+  "required": [
+    "spec_version",
+    "name",
+    "discipline",
+    "source",
+    "start_pose",
+    "timing_lines",
+    "cones"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "discipline": {
+      "type": "string",
+      "enum": ["acceleration", "skidpad", "autocross", "trackdrive", "ebs_test", "inspection", "custom"]
+    },
+    "source": {
+      "type": "string",
+      "enum": ["designed", "imported_pacsim", "imported_fssim", "imported_eufs", "slam_map"]
+    },
+    "closed_loop": {
+      "type": "boolean"
+    },
+    "origin": {
+      "type": "object",
+      "required": ["latitude_deg", "longitude_deg", "altitude_m"],
+      "additionalProperties": false,
+      "properties": {
+        "latitude_deg": { "type": "number", "minimum": -90, "maximum": 90 },
+        "longitude_deg": { "type": "number", "minimum": -180, "maximum": 180 },
+        "altitude_m": { "type": "number" },
+        "heading_offset_rad": { "type": "number" }
+      }
+    },
+    "surface": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "material": { "type": "string", "enum": ["asphalt", "concrete", "wet_asphalt"] },
+        "friction_mu": { "type": "number", "exclusiveMinimum": 0 },
+        "roughness_iso_class": { "type": "string", "enum": ["A", "B", "C", "D"] }
+      }
+    },
+    "start_pose": {
+      "type": "object",
+      "required": ["x", "y", "yaw"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "yaw": { "type": "number" }
+      }
+    },
+    "timing_lines": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "role", "p1", "p2"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "role": { "type": "string", "enum": ["start", "finish", "start_finish", "sector", "stop_zone"] },
+          "p1": { "$ref": "#/$defs/point2d" },
+          "p2": { "$ref": "#/$defs/point2d" }
+        }
+      }
+    },
+    "cones": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "x", "y", "color"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "z": { "type": "number" },
+          "color": {
+            "type": "string",
+            "enum": ["blue", "yellow", "orange_small", "orange_large"]
+          }
+        }
+      }
+    },
+    "centerline": {
+      "type": "array",
+      "minItems": 2,
+      "items": { "$ref": "#/$defs/point2d" }
+    },
+    "clutter": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "x", "y", "yaw"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["barrier", "tent", "marshal", "cone_box", "timing_gate"] },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "yaw": { "type": "number" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "point2d": {
+      "type": "object",
+      "required": ["x", "y"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    }
+  }
+}

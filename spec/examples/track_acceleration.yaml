@@ -1,0 +1,77 @@
+spec_version: "0.1.0"
+name: fsg-acceleration-75m
+discipline: acceleration
+source: designed
+closed_loop: false
+
+surface:
+  material: asphalt
+  friction_mu: 1.2
+  roughness_iso_class: A
+
+start_pose:
+  x: -0.3
+  y: 0.0
+  yaw: 0.0
+
+timing_lines:
+  - name: start
+    role: start
+    p1: { x: 0.0, y: -2.0 }
+    p2: { x: 0.0, y: 2.0 }
+  - name: finish
+    role: finish
+    p1: { x: 75.0, y: -2.0 }
+    p2: { x: 75.0, y: 2.0 }
+  - name: stop_zone_end
+    role: stop_zone
+    p1: { x: 175.0, y: -2.0 }
+    p2: { x: 175.0, y: 2.0 }
+
+centerline:
+  - { x: 0.0, y: 0.0 }
+  - { x: 25.0, y: 0.0 }
+  - { x: 50.0, y: 0.0 }
+  - { x: 75.0, y: 0.0 }
+  - { x: 125.0, y: 0.0 }
+  - { x: 175.0, y: 0.0 }
+
+cones:
+  - { id: 0, x: 0.0, y: 1.5, color: orange_large }
+  - { id: 1, x: 0.0, y: -1.5, color: orange_large }
+  - { id: 2, x: 5.0, y: 1.5, color: blue }
+  - { id: 3, x: 5.0, y: -1.5, color: yellow }
+  - { id: 4, x: 10.0, y: 1.5, color: blue }
+  - { id: 5, x: 10.0, y: -1.5, color: yellow }
+  - { id: 6, x: 15.0, y: 1.5, color: blue }
+  - { id: 7, x: 15.0, y: -1.5, color: yellow }
+  - { id: 8, x: 20.0, y: 1.5, color: blue }
+  - { id: 9, x: 20.0, y: -1.5, color: yellow }
+  - { id: 10, x: 25.0, y: 1.5, color: blue }
+  - { id: 11, x: 25.0, y: -1.5, color: yellow }
+  - { id: 12, x: 30.0, y: 1.5, color: blue }
+  - { id: 13, x: 30.0, y: -1.5, color: yellow }
+  - { id: 14, x: 35.0, y: 1.5, color: blue }
+  - { id: 15, x: 35.0, y: -1.5, color: yellow }
+  - { id: 16, x: 40.0, y: 1.5, color: blue }
+  - { id: 17, x: 40.0, y: -1.5, color: yellow }
+  - { id: 18, x: 45.0, y: 1.5, color: blue }
+  - { id: 19, x: 45.0, y: -1.5, color: yellow }
+  - { id: 20, x: 50.0, y: 1.5, color: blue }
+  - { id: 21, x: 50.0, y: -1.5, color: yellow }
+  - { id: 22, x: 55.0, y: 1.5, color: blue }
+  - { id: 23, x: 55.0, y: -1.5, color: yellow }
+  - { id: 24, x: 60.0, y: 1.5, color: blue }
+  - { id: 25, x: 60.0, y: -1.5, color: yellow }
+  - { id: 26, x: 65.0, y: 1.5, color: blue }
+  - { id: 27, x: 65.0, y: -1.5, color: yellow }
+  - { id: 28, x: 70.0, y: 1.5, color: blue }
+  - { id: 29, x: 70.0, y: -1.5, color: yellow }
+  - { id: 30, x: 75.0, y: 1.5, color: orange_large }
+  - { id: 31, x: 75.0, y: -1.5, color: orange_large }
+  - { id: 32, x: 85.0, y: 1.5, color: orange_small }
+  - { id: 33, x: 85.0, y: -1.5, color: orange_small }
+  - { id: 34, x: 95.0, y: 1.5, color: orange_small }
+  - { id: 35, x: 95.0, y: -1.5, color: orange_small }
+  - { id: 36, x: 105.0, y: 1.5, color: orange_small }
+  - { id: 37, x: 105.0, y: -1.5, color: orange_small }
