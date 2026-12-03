@@ -1,0 +1,26 @@
+# Tool-private
+.ovis/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# C++ / ROS 2 colcon
+build/
+install/
+log/
+
+# Runs, recordings, datasets, engines (never commit)
+runs/
+*.mcap
+*.plan
+*.onnx
+datasets/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
