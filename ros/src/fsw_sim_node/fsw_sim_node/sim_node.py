@@ -41,7 +41,7 @@ from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import Imu, NavSatFix
+from sensor_msgs.msg import Imu, NavSatFix, PointCloud2, PointField
 from std_msgs.msg import Header
 from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
@@ -103,6 +103,8 @@ class FswSimNode(Node):
         self.declare_parameter("target_speed", 12.0)
         self.declare_parameter("max_lat_accel", 7.5)
         self.declare_parameter("benchmark_mode", True)
+        self.declare_parameter("enable_lidar", True)
+        self.declare_parameter("dynamics_backend", "")
         self.declare_parameter("summary_out", "")
 
         track_path = Path(self.get_parameter("track").value)
@@ -118,6 +120,8 @@ class FswSimNode(Node):
         self._target_speed = float(self.get_parameter("target_speed").value)
         self._max_lat_accel = float(self.get_parameter("max_lat_accel").value)
         self._benchmark_mode = bool(self.get_parameter("benchmark_mode").value)
+        self._enable_lidar = bool(self.get_parameter("enable_lidar").value)
+        dynamics_override = str(self.get_parameter("dynamics_backend").value)
         self._summary_out = str(self.get_parameter("summary_out").value)
 
         self._track, self._track_raw = load_track(self._core, track_path)
@@ -136,7 +140,7 @@ class FswSimNode(Node):
         af.wheelbase_m = self._vp.wheelbase_m
 
         self._oc = self._core.OrchestratorConfig()
-        self._oc.dynamics_backend = self._profile_raw["dynamics"]["backend"]
+        self._oc.dynamics_backend = dynamics_override or self._profile_raw["dynamics"]["backend"]
         self._oc.clock_mode = self._parse_clock_mode(self._clock_mode_str)
         self._oc.drive_mode = self._parse_drive_mode(self._drive_mode_str)
         self._oc.perception_mode = self._parse_perc_mode(self._perc_mode_str)
@@ -145,6 +149,19 @@ class FswSimNode(Node):
         self._oc.drive_delay_ms = float(self._profile_raw["actuation"].get("drive_delay_ms", 15.0))
         self._oc.seed = self._seed
         self._oc.start_immediately = True
+        self._oc.lidar.enabled = self._enable_lidar
+        for s in self._profile_raw.get("sensors", []):
+            if s["type"] == "lidar" and "extrinsics" in s:
+                ext = s["extrinsics"]
+                pose = self._core.Pose6Dof()
+                pose.x = float(ext["x"])
+                pose.y = float(ext["y"])
+                pose.z = float(ext["z"])
+                pose.roll = float(ext["roll"])
+                pose.pitch = float(ext["pitch"])
+                pose.yaw = float(ext["yaw"])
+                self._oc.lidar.extrinsics = pose
+                break
 
         self._orch = self._core.Orchestrator(
             self._track, self._rules, self._vp, self._sensor_cfg, af, self._oc
@@ -187,7 +204,16 @@ class FswSimNode(Node):
         # Publishers
         self._pub_clock = self.create_publisher(Clock, "/clock", qos_rel)
         self._pub_tf_static = self.create_publisher(TFMessage, "/tf_static", qos_state)
+        self._pub_lidar = self.create_publisher(PointCloud2, "/fsw/sensors/lidar_main/points", qos_sensor)
         self._pub_imu = self.create_publisher(Imu, "/fsw/sensors/imu_main/data", qos_sensor)
+        self._lidar_fields = [
+            PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+            PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+            PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+            PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
+            PointField(name="t", offset=16, datatype=PointField.FLOAT32, count=1),
+            PointField(name="ring", offset=20, datatype=PointField.UINT16, count=1),
+        ]
         self._pub_gnss_fix = self.create_publisher(NavSatFix, "/fsw/sensors/gnss_main/fix", qos_sensor)
         self._pub_gnss_vel = self.create_publisher(
             TwistWithCovarianceStamped, "/fsw/sensors/gnss_main/velocity", qos_sensor
@@ -405,6 +431,8 @@ class FswSimNode(Node):
         self._pub_clock.publish(clk)
 
         gt = step_out.ground_truth
+        # Publish IMU, GNSS, and vehicle signals first so timestamp-synced stacks receive them
+        # before the perception trigger (LiDAR PointCloud2 / mock cones).
         # IMU
         imu = Imu()
         imu.header = Header(stamp=stamp, frame_id="imu_main")
@@ -459,6 +487,22 @@ class FswSimNode(Node):
         vs.res_go = True
         vs.motor_torque = gt.wheels.motor_torque
         self._pub_veh_state.publish(vs)
+
+        # Headless 3D LiDAR PointCloud2 (packed in C++20 for zero per-point Python overhead)
+        if self._enable_lidar:
+            raw_bytes = self._orch.lidar_pointcloud2_bytes()
+            n_pts = len(raw_bytes) // 22
+            pc = PointCloud2()
+            pc.header = Header(stamp=stamp, frame_id="lidar_main")
+            pc.height = 1
+            pc.width = n_pts
+            pc.fields = self._lidar_fields
+            pc.is_bigendian = False
+            pc.point_step = 22
+            pc.row_step = len(raw_bytes)
+            pc.is_dense = True
+            pc.data = raw_bytes
+            self._pub_lidar.publish(pc)
 
         # Ground truth odometry & cones
         gt_odom = Odometry()
@@ -623,6 +667,8 @@ class FswSimNode(Node):
         result = {
             "track": self._track.name,
             "discipline": self._discipline,
+            "dynamics_backend": self._orch.dynamics_backend_name(),
+            "perception_mode": self._perc_mode_str,
             "status": summary_obj.status.name,
             "as_state": summary_obj.as_state.name,
             "current_lap": int(summary_obj.current_lap),

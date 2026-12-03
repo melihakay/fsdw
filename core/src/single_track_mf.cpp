@@ -186,9 +186,14 @@ VehicleDynamicsState SingleTrackMFModel::step(const ControlCommand& cmd, double 
 std::unique_ptr<IVehicleModel> create_vehicle_model(
     const std::string& backend,
     const VehicleParams& params) {
-  if (backend == "single-track-mf" || backend == "open-car-dynamics") {
-    // Note: "open-car-dynamics" maps to SingleTrackMFModel until OCD C++ library
-    // is linked with -DFSW_ENABLE_OCD=ON.
+  if (backend == "open-car-dynamics") {
+#ifdef FSW_ENABLE_OCD
+    return create_ocd_vehicle_model(params);
+#else
+    return std::make_unique<SingleTrackMFModel>(params);
+#endif
+  }
+  if (backend == "single-track-mf") {
     return std::make_unique<SingleTrackMFModel>(params);
   }
   throw std::invalid_argument("Unsupported dynamics backend: " + backend);

@@ -224,6 +224,30 @@ PYBIND11_MODULE(_fsw_core, m) {
       .def_readwrite("lateral_offset_m", &AutoFollowConfig::lateral_offset_m)
       .def_readwrite("stop_at_end", &AutoFollowConfig::stop_at_end);
 
+  py::class_<LidarPoint>(m, "LidarPoint")
+      .def_readonly("x", &LidarPoint::x)
+      .def_readonly("y", &LidarPoint::y)
+      .def_readonly("z", &LidarPoint::z)
+      .def_readonly("intensity", &LidarPoint::intensity)
+      .def_readonly("t", &LidarPoint::t)
+      .def_readonly("ring", &LidarPoint::ring)
+      .def_readonly("cone_id", &LidarPoint::cone_id);
+
+  py::class_<LidarConfig>(m, "LidarConfig")
+      .def(py::init<>())
+      .def_readwrite("enabled", &LidarConfig::enabled)
+      .def_readwrite("model", &LidarConfig::model)
+      .def_readwrite("extrinsics", &LidarConfig::extrinsics)
+      .def_readwrite("num_rings", &LidarConfig::num_rings)
+      .def_readwrite("azimuth_steps", &LidarConfig::azimuth_steps)
+      .def_readwrite("v_fov_min_rad", &LidarConfig::v_fov_min_rad)
+      .def_readwrite("v_fov_max_rad", &LidarConfig::v_fov_max_rad)
+      .def_readwrite("h_fov_min_rad", &LidarConfig::h_fov_min_rad)
+      .def_readwrite("h_fov_max_rad", &LidarConfig::h_fov_max_rad)
+      .def_readwrite("min_range_m", &LidarConfig::min_range_m)
+      .def_readwrite("max_range_m", &LidarConfig::max_range_m)
+      .def_readwrite("range_noise_std_m", &LidarConfig::range_noise_std_m);
+
   py::class_<OrchestratorConfig>(m, "OrchestratorConfig")
       .def(py::init<>())
       .def_readwrite("dynamics_backend", &OrchestratorConfig::dynamics_backend)
@@ -236,7 +260,8 @@ PYBIND11_MODULE(_fsw_core, m) {
       .def_readwrite("brake_delay_ms", &OrchestratorConfig::brake_delay_ms)
       .def_readwrite("drive_delay_ms", &OrchestratorConfig::drive_delay_ms)
       .def_readwrite("seed", &OrchestratorConfig::seed)
-      .def_readwrite("start_immediately", &OrchestratorConfig::start_immediately);
+      .def_readwrite("start_immediately", &OrchestratorConfig::start_immediately)
+      .def_readwrite("lidar", &OrchestratorConfig::lidar);
 
   py::class_<RaceEvent>(m, "RaceEvent")
       .def_readonly("time", &RaceEvent::time)
@@ -323,5 +348,9 @@ PYBIND11_MODULE(_fsw_core, m) {
       .def("deadline_misses", &Orchestrator::deadline_misses)
       .def("dynamics_backend_name", &Orchestrator::dynamics_backend_name)
       .def("live_cones", &Orchestrator::live_cones)
+      .def("lidar_points", &Orchestrator::lidar_points)
+      .def("lidar_pointcloud2_bytes", [](const Orchestrator& o) {
+        return py::bytes(o.lidar_pointcloud2_bytes());
+      })
       .def("race_summary", &Orchestrator::race_summary);
 }

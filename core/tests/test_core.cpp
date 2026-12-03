@@ -113,11 +113,118 @@ void test_determinism_and_auto_follow_accel() {
             << s1.race.elapsed_time << " s (stopped cleanly)\n";
 }
 
+#ifdef FSW_ENABLE_OCD
+void test_open_car_dynamics_backend() {
+  Track t = make_accel_track();
+  DisciplineRules r;
+  r.discipline = "acceleration";
+  r.laps = 1;
+  r.stop_required = true;
+  r.stop_max_distance_m = 100.0;
+  r.stop_max_time_s = 15.0;
+  r.stop_max_speed_m_s = 0.15;
+
+  VehicleParams vp;
+  SensorNoiseConfig sc;
+  AutoFollowConfig af;
+  af.target_speed_m_s = 18.0;
+  af.max_accel_m_s2 = 9.0;
+  OrchestratorConfig oc;
+  oc.dynamics_backend = "open-car-dynamics";
+  oc.seed = 42;
+  oc.drive_mode = DriveMode::AutoFollow;
+
+  Orchestrator o1(t, r, vp, sc, af, oc);
+  Orchestrator o2(t, r, vp, sc, af, oc);
+  assert(o1.dynamics_backend_name() == "open-car-dynamics");
+
+  StepOutput s1{}, s2{};
+  double max_vx = 0.0;
+  for (int i = 0; i < 400 && !o1.is_done(); ++i) {
+    s1 = o1.step();
+    s2 = o2.step();
+    assert(std::isfinite(s1.ground_truth.pose.x));
+    assert(std::isfinite(s1.ground_truth.pose.y));
+    assert(s1.ground_truth.pose.x == s2.ground_truth.pose.x);
+    assert(s1.ground_truth.wheels.rl_rad_s == s2.ground_truth.wheels.rl_rad_s);
+    max_vx = std::max(max_vx, s1.ground_truth.vx);
+  }
+  assert(o1.is_done());
+  assert(s1.race.status == RaceStatus::Finished);
+  assert(s1.race.cones_hit == 0);
+  assert(max_vx > 12.0);
+  std::cout << "[PASS] TUMFTM Open-Car-Dynamics double-track 75m accel: "
+            << s1.race.elapsed_time << " s (peak " << max_vx << " m/s, bit-exact)\n";
+}
+#endif
+
+void test_lidar_raycaster_and_toppled_cones() {
+  LidarConfig cfg;
+  cfg.num_rings = 24;
+  cfg.azimuth_steps = 360;
+  cfg.range_noise_std_m = 0.0;
+  LidarRaycaster lidar(cfg, 123);
+
+  std::vector<Cone> cones = {
+      {1, 6.0, 1.5, 0.0, ConeColor::Blue, false},
+      {2, 6.0, -1.5, 0.0, ConeColor::Yellow, false},
+      {3, 8.0, 0.0, 0.0, ConeColor::OrangeLarge, false},
+  };
+  Pose6Dof pose{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+  lidar.begin_scan(1.0);
+  for (int i = 0; i < 10; ++i) {
+    lidar.cast_slice(pose, cones, 1.0 + i * 0.005, i, 10);
+  }
+  const auto& pts = lidar.points();
+  assert(!pts.empty());
+
+  int cone1_hits = 0, cone3_hits = 0, ground_hits = 0;
+  float max_cone3_z = -1.0f;
+  float max_stripe_intensity = 0.0f;
+  float min_t = 999.0f, max_t = -1.0f;
+  for (const auto& p : pts) {
+    min_t = std::min(min_t, p.t);
+    max_t = std::max(max_t, p.t);
+    if (p.cone_id == 1) cone1_hits++;
+    if (p.cone_id == 3) {
+      cone3_hits++;
+      max_cone3_z = std::max(max_cone3_z, p.z + static_cast<float>(cfg.extrinsics.z));
+      max_stripe_intensity = std::max(max_stripe_intensity, p.intensity);
+    }
+    if (p.cone_id == -1) ground_hits++;
+  }
+  assert(cone1_hits >= 5);
+  assert(cone3_hits >= 8);
+  assert(ground_hits >= 50);
+  assert(max_cone3_z > 0.35f);           // Upright large cone is 0.505 m tall
+  assert(max_stripe_intensity > 180.0f); // Retro-reflective stripe hit
+  assert(max_t > min_t);                 // Motion-distortion per-point t increases across sweep
+
+  // Knock cone 3 over and verify LiDAR immediately sees reduced height (< 0.16 m)
+  cones[2].knocked_over = true;
+  lidar.begin_scan(2.0);
+  lidar.cast_slice(pose, cones, 2.0, 0, 1);
+  float knocked_max_z = -1.0f;
+  for (const auto& p : lidar.points()) {
+    if (p.cone_id == 3) {
+      knocked_max_z = std::max(knocked_max_z, p.z + static_cast<float>(cfg.extrinsics.z));
+    }
+  }
+  assert(knocked_max_z > 0.0f && knocked_max_z < 0.16f);
+  std::cout << "[PASS] Headless 3D LiDAR ray-caster (" << pts.size()
+            << " pts, cone hits, stripe intensity, per-point t, toppled cone sync)\n";
+}
+
 }  // namespace
 
 int main() {
   test_as_ready_dwell_rule();
   test_scoring_formulas();
   test_determinism_and_auto_follow_accel();
+  test_lidar_raycaster_and_toppled_cones();
+#ifdef FSW_ENABLE_OCD
+  test_open_car_dynamics_backend();
+#endif
   return 0;
 }

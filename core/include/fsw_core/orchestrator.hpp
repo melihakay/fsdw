@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fsw_core/auto_follow.hpp"
+#include "fsw_core/lidar.hpp"
 #include "fsw_core/race_control.hpp"
 #include "fsw_core/sensors.hpp"
 #include "fsw_core/types.hpp"
@@ -25,6 +26,7 @@ struct OrchestratorConfig {
   double drive_delay_ms{15.0};
   uint64_t seed{7};
   bool start_immediately{true};    // true skips 5 s AS_READY wait in fast headless sims
+  LidarConfig lidar{};
 };
 
 class Orchestrator {
@@ -53,6 +55,8 @@ class Orchestrator {
   std::string dynamics_backend_name() const { return vehicle_->backend_name(); }
   const Track& track() const { return track_; }
   const std::vector<Cone>& live_cones() const { return race_.live_cones(); }
+  const std::vector<LidarPoint>& lidar_points() const { return lidar_.points(); }
+  std::string lidar_pointcloud2_bytes() const { return lidar_.pack_pointcloud2_bytes(); }
   RaceSummary race_summary() const { return race_.summary(); }
 
  private:
@@ -65,6 +69,7 @@ class Orchestrator {
   RaceControl race_;
   AutoFollowController auto_follow_;
   SensorSuite sensors_;
+  LidarRaycaster lidar_;
 
   double sim_time_{0.0};
   uint64_t step_count_{0};

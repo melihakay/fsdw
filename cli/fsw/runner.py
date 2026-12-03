@@ -414,7 +414,7 @@ def run_simulation(
         "simulator": {
             "version": "0.1.0",
             "dynamics": orch.dynamics_backend_name(),
-            "lidar_raycaster": "none",
+            "lidar_raycaster": "fsw-headless-raycaster",
             "carla": None,
         },
         "artifacts": {

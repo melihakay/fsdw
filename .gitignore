@@ -16,6 +16,7 @@ ros/build/
 ros/install/
 ros/log/
 ros/src/fsw_msgs/
+third_party/Open-Car-Dynamics/
 
 # Runs, recordings, datasets, engines (never commit)
 runs/

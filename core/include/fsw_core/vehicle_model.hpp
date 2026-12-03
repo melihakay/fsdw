@@ -78,4 +78,8 @@ std::unique_ptr<IVehicleModel> create_vehicle_model(
     const std::string& backend,
     const VehicleParams& params);
 
+#ifdef FSW_ENABLE_OCD
+std::unique_ptr<IVehicleModel> create_ocd_vehicle_model(const VehicleParams& params);
+#endif
+
 }  // namespace fsw

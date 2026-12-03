@@ -18,7 +18,8 @@ Orchestrator::Orchestrator(
       vehicle_(create_vehicle_model(orch_cfg.dynamics_backend, vehicle_params)),
       race_(track, rules),
       auto_follow_(track, auto_follow_cfg),
-      sensors_(sensor_cfg, orch_cfg.seed) {
+      sensors_(sensor_cfg, orch_cfg.seed),
+      lidar_(orch_cfg.lidar, orch_cfg.seed ^ 0x9E3779B97F4A7C15ULL) {
   steer_delay_steps_ = static_cast<size_t>(std::llround((orch_cfg.steering_delay_ms * 1e-3) / orch_cfg.dynamics_dt_s));
   drive_delay_steps_ = static_cast<size_t>(std::llround((orch_cfg.drive_delay_ms * 1e-3) / orch_cfg.dynamics_dt_s));
   brake_delay_steps_ = static_cast<size_t>(std::llround((orch_cfg.brake_delay_ms * 1e-3) / orch_cfg.dynamics_dt_s));
@@ -36,6 +37,7 @@ void Orchestrator::reset(uint64_t seed) {
   race_.reset(cfg_.start_immediately);
   auto_follow_.reset();
   sensors_.reset(seed);
+  lidar_.reset(seed ^ 0x9E3779B97F4A7C15ULL);
 
   steer_delay_q_.assign(steer_delay_steps_, 0.0);
   drive_delay_q_.assign(drive_delay_steps_, 0.0);
@@ -113,11 +115,13 @@ StepOutput Orchestrator::step(const std::optional<ControlCommand>& stack_cmd) {
                        cfg_.perception_mode == PerceptionMode::Raw);
 
   ControlCommand last_delayed{};
+  lidar_.begin_scan(sim_time_);
   for (int i = 0; i < substeps; ++i) {
     last_delayed = apply_actuation_delays(raw_cmd);
     const auto& x = vehicle_->step(last_delayed, cfg_.dynamics_dt_s);
     race_.update(x, cfg_.dynamics_dt_s, ranked);
     sensors_.update_substep(x, cfg_.dynamics_dt_s);
+    lidar_.cast_slice(x.pose, race_.live_cones(), x.time, i, substeps);
   }
 
   sim_time_ = vehicle_->state().time;
