@@ -8,9 +8,12 @@ from pathlib import Path
 
 import yaml
 
+from fsw.audit import ingest_car_run
 from fsw.bench import run_benchmark_suite
 from fsw.metrics import evaluate_mcap_run
 from fsw.runner import REPO_ROOT, run_simulation
+from fsw.sysid import open_loop_dynamics_check
+from fsw.web import create_server
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,6 +68,36 @@ def main(argv: list[str] | None = None) -> int:
     p_eval = sub.add_parser("eval", help="Evaluate an existing recorded MCAP run")
     p_eval.add_argument("mcap", type=Path, help="Path to run.mcap or run directory")
     p_eval.add_argument("--track", type=Path, default=None, help="Optional track YAML for centerline metrics")
+
+    p_upload = sub.add_parser("upload", help="Ingest a car or sim MCAP recording with pre-ingest audit")
+    p_upload.add_argument("mcap", type=Path, help="Path to recorded .mcap file")
+    p_upload.add_argument(
+        "--profile",
+        type=Path,
+        default=REPO_ROOT / "spec/examples/vehicle_profile.yaml",
+        help="Vehicle profile YAML",
+    )
+    p_upload.add_argument("--out", type=Path, default=REPO_ROOT / "runs", help="Destination runs directory")
+    p_upload.add_argument("--track", type=str, default="test-day-track", help="Track identifier")
+    p_upload.add_argument("--discipline", type=str, default="autocross", help="Discipline name")
+    p_upload.add_argument("--stack-sha", type=str, default="0000000", help="Stack git SHA")
+    p_upload.add_argument("--source", choices=["vehicle", "sim"], default="vehicle")
+    p_upload.add_argument("--run-id", type=str, default=None)
+
+    p_replay = sub.add_parser("replay", help="Run open-loop dynamics check against a logged MCAP")
+    p_replay.add_argument("mcap", type=Path, help="Path to run.mcap or run directory")
+    p_replay.add_argument(
+        "--profile",
+        type=Path,
+        default=REPO_ROOT / "spec/examples/vehicle_profile.yaml",
+        help="Vehicle profile YAML",
+    )
+    p_replay.add_argument("--dynamics", type=str, default=None, help="Dynamics backend override")
+
+    p_ui = sub.add_parser("ui", help="Start lightweight local Web UI & REST API over runs/")
+    p_ui.add_argument("--runs", type=Path, default=REPO_ROOT / "runs", help="Runs directory")
+    p_ui.add_argument("--host", type=str, default="127.0.0.1")
+    p_ui.add_argument("--port", type=int, default=8080)
 
     args = parser.parse_args(argv)
 
@@ -127,6 +160,42 @@ def main(argv: list[str] | None = None) -> int:
             closed = bool(tr.get("closed_loop", False))
         metrics = evaluate_mcap_run(mcap_path, centerline=cl, closed_loop=closed)
         print(json.dumps(metrics, indent=2))
+        return 0
+
+    if args.cmd == "upload":
+        res = ingest_car_run(
+            mcap_path=args.mcap.resolve(),
+            profile_path=args.profile.resolve(),
+            output_dir=args.out.resolve(),
+            track_name=args.track,
+            discipline=args.discipline,
+            stack_sha=args.stack_sha,
+            source=args.source,
+            run_id=args.run_id,
+        )
+        print(json.dumps({"run_id": res["run_id"], "audit": res["audit"], "run_dir": res["run_dir"]}, indent=2))
+        return 0 if res["audit"]["passed"] else 2
+
+    if args.cmd == "replay":
+        target = args.mcap.resolve()
+        mcap_path = target / "run.mcap" if target.is_dir() else target
+        res = open_loop_dynamics_check(
+            mcap_path=mcap_path,
+            profile_path=args.profile.resolve(),
+            dynamics_backend=args.dynamics,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.cmd == "ui":
+        srv = create_server(args.runs.resolve(), host=args.host, port=args.port)
+        print(f"FS Workbench UI listening on http://{args.host}:{args.port} (runs={args.runs.resolve()})")
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
         return 0
 
     return 1

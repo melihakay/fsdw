@@ -1,0 +1,40 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: VCU STACK DATALOGGER
+
+BO_ 1280 DV_Driving_Dynamics_1: 8 VCU
+ SG_ Speed_actual : 0|8@1+ (1,0) [0|255] "km/h" DATALOGGER
+ SG_ Speed_target : 8|8@1+ (1,0) [0|255] "km/h" DATALOGGER
+ SG_ Steering_angle_actual : 16|8@1- (0.5,0) [-64|63.5] "deg" DATALOGGER
+ SG_ Steering_angle_target : 24|8@1- (0.5,0) [-64|63.5] "deg" DATALOGGER
+ SG_ Brake_hydr_actual : 32|8@1+ (1,0) [0|100] "%" DATALOGGER
+ SG_ Brake_hydr_target : 40|8@1+ (1,0) [0|100] "%" DATALOGGER
+ SG_ Motor_moment_actual : 48|8@1- (1,0) [-100|100] "%" DATALOGGER
+ SG_ Motor_moment_target : 56|8@1- (1,0) [-100|100] "%" DATALOGGER
+
+BO_ 1281 DV_Driving_Dynamics_2: 6 VCU
+ SG_ Acceleration_longitudinal : 0|16@1- (0.001953125,0) [-64|64] "m/s^2" DATALOGGER
+ SG_ Acceleration_lateral : 16|16@1- (0.001953125,0) [-64|64] "m/s^2" DATALOGGER
+ SG_ Yaw_rate : 32|16@1- (0.0078125,0) [-256|256] "deg/s" DATALOGGER
+
+BO_ 1282 DV_System_Status: 5 VCU
+ SG_ AS_status : 0|3@1+ (1,0) [0|7] "" DATALOGGER
+ SG_ ASB_EBS_state : 3|2@1+ (1,0) [0|3] "" DATALOGGER
+ SG_ AMI_state : 5|3@1+ (1,0) [0|7] "" DATALOGGER
+ SG_ Steering_state : 8|1@1+ (1,0) [0|1] "" DATALOGGER
+ SG_ Service_brake_state : 9|2@1+ (1,0) [0|3] "" DATALOGGER
+ SG_ Lap_counter : 11|4@1+ (1,0) [0|15] "" DATALOGGER
+ SG_ Cones_count_actual : 15|8@1+ (1,0) [0|255] "" DATALOGGER
+ SG_ Cones_count_all : 23|17@1+ (1,0) [0|131071] "" DATALOGGER
+
+BO_ 1296 FSW_Stack_Command: 8 STACK
+ SG_ Steering_target_rad : 0|16@1- (0.0001,0) [-0.5|0.5] "rad" VCU
+ SG_ Accel_target_mps2 : 16|16@1- (0.001,0) [-20|20] "m/s^2" VCU
+ SG_ AS_ready : 32|1@1+ (1,0) [0|1] "" VCU
+ SG_ AS_finished : 33|1@1+ (1,0) [0|1] "" VCU
+ SG_ AS_emergency : 34|1@1+ (1,0) [0|1] "" VCU
+ SG_ Heartbeat_counter : 40|8@1+ (1,0) [0|255] "" VCU

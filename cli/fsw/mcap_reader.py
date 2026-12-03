@@ -32,17 +32,17 @@ class McapReader:
             for meta in reader.iter_metadata():
                 self.metadata[meta.name] = dict(meta.metadata)
 
-    def iter_messages(self) -> Iterator[tuple[str, int, dict[str, Any]]]:
+    def iter_messages(self, log_time_order: bool = True) -> Iterator[tuple[str, int, dict[str, Any]]]:
         """Yields (topic, log_time_ns, decoded_json_payload) for all JSON-encoded channels."""
         with self.path.open("rb") as fp:
             reader = make_reader(fp)
-            for _schema, channel, message in reader.iter_messages():
+            for _schema, channel, message in reader.iter_messages(log_time_order=log_time_order):
                 if channel.message_encoding == "json":
                     payload = json.loads(message.data.decode("utf-8"))
                     yield channel.topic, int(message.log_time), payload
 
-    def read_by_topic(self) -> dict[str, list[tuple[int, dict[str, Any]]]]:
+    def read_by_topic(self, log_time_order: bool = True) -> dict[str, list[tuple[int, dict[str, Any]]]]:
         grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-        for topic, t_ns, payload in self.iter_messages():
+        for topic, t_ns, payload in self.iter_messages(log_time_order=log_time_order):
             grouped.setdefault(topic, []).append((t_ns, payload))
         return grouped

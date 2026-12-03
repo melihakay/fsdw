@@ -57,8 +57,8 @@ jobs:
           print(f'Metadata schema, OCD backend & MCAP determinism OK ({h1[:16]}...)')
           "
 
-      - name: Run evaluation metrics, fsw bench, and Gymnasium tests
-        run: PYTHONPATH=cli:core/build pytest -v -s cli/tests/test_metrics_bench_gym.py
+      - name: Run evaluation, audit, SysID, CAN/ECU, Web UI, and Gymnasium tests
+        run: PYTHONPATH=cli:core/build pytest -v -s cli/tests
 
   ros2-trackdrive-benchmark:
     runs-on: ubuntu-latest
