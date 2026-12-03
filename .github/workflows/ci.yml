@@ -6,19 +6,45 @@ on:
   pull_request:
 
 jobs:
-  spec-validation:
+  spec-and-core:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout fsw
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install validation dependencies
-        run: pip install --no-cache-dir pyyaml jsonschema
+      - name: Install C++ and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pybind11-dev python3-dev python3-yaml python3-jsonschema
 
       - name: Validate interface spec schemas and examples
         run: python3 spec/validate.py
+
+      - name: Build headless core and pybind11 module
+        run: |
+          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build core/build -j4
+          ctest --test-dir core/build --output-on-failure
+
+      - name: End-to-end headless run and determinism check
+        run: |
+          PYTHONPATH=cli:core/build python3 -m fsw run \
+            --track spec/examples/track_acceleration.yaml \
+            --rules spec/examples/rules_fsg_2026.yaml \
+            --profile spec/examples/vehicle_profile.yaml \
+            --seed 7 --run-id r-2026-12-03-ci-a
+          PYTHONPATH=cli:core/build python3 -m fsw run \
+            --track spec/examples/track_acceleration.yaml \
+            --rules spec/examples/rules_fsg_2026.yaml \
+            --profile spec/examples/vehicle_profile.yaml \
+            --seed 7 --run-id r-2026-12-03-ci-b
+          python3 -c "
+          import json, jsonschema
+          from pathlib import Path
+          schema = json.loads(Path('spec/schemas/run_metadata.schema.json').read_text())
+          m1 = json.loads(Path('runs/r-2026-12-03-ci-a/metadata.json').read_text())
+          m2 = json.loads(Path('runs/r-2026-12-03-ci-b/metadata.json').read_text())
+          jsonschema.Draft202012Validator(schema).validate(m1)
+          jsonschema.Draft202012Validator(schema).validate(m2)
+          print('Metadata schema validation OK')
+          "

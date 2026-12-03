@@ -31,14 +31,20 @@ python3 spec/validate.py
 
 ## Resource-Safe Container Build (16 GB RAM Host)
 
-When building `fsw_msgs` locally in Docker on Fedora (note `:z` for SELinux):
+Build the lightweight CPU-only Jazzy dev image (~1.5 GB) and compile `fsw_msgs` + `core/` on Fedora (note `:z` for SELinux):
 
 ```bash
-docker build -f docker/Dockerfile.jazzy-dev -t fsw-jazzy-dev docker/
-docker run --rm -it --memory=6g \
-  -v "$(pwd)/ros:/ws:z" \
-  fsw-jazzy-dev \
-  bash -c "source /opt/ros/jazzy/setup.bash && colcon build --parallel-workers 2 --packages-select fsw_msgs"
+docker build --memory=6g -f docker/Dockerfile.jazzy-dev -t fsw-jazzy-dev docker/
+
+# Build and test fsw_msgs
+docker run --rm --memory=6g --user 1000:1000 -e HOME=/tmp \
+  -v "$(pwd)/ros:/ws:z" fsw-jazzy-dev \
+  bash -c "source /opt/ros/jazzy/setup.bash && colcon build --parallel-workers 2 --packages-select fsw_msgs --cmake-args -DBUILD_TESTING=ON && colcon test --packages-select fsw_msgs"
+
+# Build headless C++20 core and run an auto-follow simulation
+docker run --rm --memory=6g --user 1000:1000 -e HOME=/tmp \
+  -v "$(pwd):/repo:z" -w /repo fsw-jazzy-dev \
+  bash -c "cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release && cmake --build core/build -j4 && ctest --test-dir core/build --output-on-failure && PYTHONPATH=cli:core/build python3 -m fsw run --track spec/examples/track_skidpad.yaml"
 ```
 
 ## Documentation
