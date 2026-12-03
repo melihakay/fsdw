@@ -133,8 +133,16 @@ def test_bench_suite_and_mcap_eval(tmp_path: Path) -> None:
     assert by_disc["trackdrive"]["metrics"]["laps"]["racing_laps"]["count"] == 9
     assert report["total_score"] > 300.0
 
-    # Round-trip MCAP evaluation check
+    # Round-trip MCAP evaluation & official mcap zstd chunk check
+    from mcap.reader import make_reader
+
     td_mcap = Path(by_disc["trackdrive"]["run_dir"]) / "run.mcap"
+    with td_mcap.open("rb") as fp:
+        summary = make_reader(fp).get_summary()
+        assert summary is not None
+        assert summary.statistics is not None
+        assert summary.statistics.chunk_count >= 1
+        assert summary.chunk_indexes[0].compression == "zstd"
     ev = evaluate_mcap_run(td_mcap)
     assert ev["samples"] > 100
     assert ev["laps"]["total_laps"] == 10
