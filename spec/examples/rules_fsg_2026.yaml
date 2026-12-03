@@ -1,71 +1,122 @@
 spec_version: "0.1.0"
 competition: FSG
 year: 2026
-handbook_ref: "FSG Rules 2026 (draft defaults; verify against published handbook)"
+handbook_ref: "FSG Rules 2026/2027 (Driverless Cup [DC ONLY] & Driverless Specification)"
 
 cone_geometry:
+  small_base_width_m: 0.228
   small_radius_m: 0.114
   small_height_m: 0.325
+  small_mass_kg: 0.45
+  large_base_width_m: 0.285
   large_radius_m: 0.1425
   large_height_m: 0.505
+  large_mass_kg: 1.05
+
+as_state_machine:
+  min_ready_dwell_s: 5.0
+  max_ebs_reaction_ms: 200.0
 
 disciplines:
   acceleration:
     laps: 1
+    external_last_lap_signal: false
+    allow_prior_map_reuse: false
+    staging_offset_m: 0.30
     cone_hit_penalty_s: 2.0
     off_course_penalty_s: 0.0
     off_course_is_dnf: true
+    off_course_rule: all_four_wheels
     dnf_timeout_s: 25.0
-    max_points: 75.0
     stop_after_finish:
       required: true
       max_distance_m: 100.0
       max_time_s: 15.0
       max_speed_m_s: 0.1
+    scoring:
+      formula: quadratic
+      max_points: 75.0
+      p_min_ratio: 0.05
+      t_max_factor: 2.25
+      multi_run_mode: best_run
+      unsafe_stop_is_dq: true
 
   skidpad:
     laps: 4
-    cone_hit_penalty_s: 0.125
+    external_last_lap_signal: false
+    allow_prior_map_reuse: false
+    staging_offset_m: 15.0
+    cone_hit_penalty_s: 0.2
     off_course_penalty_s: 0.0
     off_course_is_dnf: true
+    off_course_rule: all_four_wheels
     dnf_timeout_s: 60.0
-    max_points: 75.0
     stop_after_finish:
       required: true
-      max_distance_m: 30.0
+      max_distance_m: 25.0
       max_time_s: 15.0
       max_speed_m_s: 0.1
+    scoring:
+      formula: quadratic
+      max_points: 75.0
+      p_min_ratio: 0.05
+      t_max_factor: 1.70
+      multi_run_mode: best_run
+      unsafe_stop_is_dq: true
 
   autocross:
     laps: 1
+    external_last_lap_signal: false
+    allow_prior_map_reuse: false
+    staging_offset_m: 6.0
     cone_hit_penalty_s: 2.0
     off_course_penalty_s: 10.0
     off_course_is_dnf: false
+    off_course_rule: all_four_wheels
     dnf_timeout_s: 180.0
-    max_points: 100.0
     stop_after_finish:
       required: true
       max_distance_m: 30.0
       max_time_s: 15.0
       max_speed_m_s: 0.1
+    scoring:
+      formula: linear
+      max_points: 100.0
+      p_min_ratio: 0.10
+      t_max_factor: 1.40
+      multi_run_mode: min_first_or_avg_two
+      unsafe_stop_is_dq: true
 
   trackdrive:
     laps: 10
     separate_exploration_lap: true
+    external_last_lap_signal: false
+    allow_prior_map_reuse: false
+    staging_offset_m: 6.0
     cone_hit_penalty_s: 2.0
     off_course_penalty_s: 10.0
     off_course_is_dnf: false
+    off_course_rule: all_four_wheels
     dnf_timeout_s: 600.0
-    max_points: 200.0
     stop_after_finish:
       required: true
       max_distance_m: 30.0
       max_time_s: 15.0
       max_speed_m_s: 0.1
+    scoring:
+      formula: quadratic
+      max_points: 200.0
+      p_min_ratio: 0.10
+      t_max_factor: 1.50
+      multi_run_mode: best_run
+      unsafe_stop_is_dq: true
 
   ebs_test:
     min_trigger_speed_m_s: 11.11
+    max_accel_distance_m: 20.0
     max_stopping_distance_m: 10.0
+    min_avg_decel_m_s2: 8.0
+    max_reaction_time_ms: 200.0
     timeout_s: 30.0
 
   inspection:

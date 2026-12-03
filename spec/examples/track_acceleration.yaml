@@ -8,6 +8,7 @@ surface:
   material: asphalt
   friction_mu: 1.2
   roughness_iso_class: A
+  painted_limit_lines: false
 
 start_pose:
   x: -0.3

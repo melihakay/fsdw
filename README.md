@@ -44,5 +44,6 @@ docker run --rm -it --memory=6g \
 ## Documentation
 
 - [System Design](docs/system-design.md)
+- [Formula Student Rules Reference](docs/rules-reference.md)
 - [Interface Specification](spec/README.md)
 - [ROS 2 Topic & QoS Contract](spec/topics.md)

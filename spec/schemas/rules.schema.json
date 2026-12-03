@@ -2,13 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fsw.dev/schemas/v0.1.0/rules.schema.json",
   "title": "FS Workbench Competition Rules",
-  "description": "Competition-specific penalties, timeouts, stop-after-finish criteria, and discipline scoring parameters.",
+  "description": "Competition-specific cone geometry, AS state timing, penalties, timeouts, stop-after-finish criteria, EBS/inspection gates, and discipline scoring formulas.",
   "type": "object",
   "required": [
     "spec_version",
     "competition",
     "year",
     "cone_geometry",
+    "as_state_machine",
     "disciplines"
   ],
   "additionalProperties": false,
@@ -31,13 +32,41 @@
     },
     "cone_geometry": {
       "type": "object",
-      "required": ["small_radius_m", "small_height_m", "large_radius_m", "large_height_m"],
+      "required": [
+        "small_base_width_m",
+        "small_radius_m",
+        "small_height_m",
+        "large_base_width_m",
+        "large_radius_m",
+        "large_height_m"
+      ],
       "additionalProperties": false,
       "properties": {
+        "small_base_width_m": { "type": "number", "exclusiveMinimum": 0 },
         "small_radius_m": { "type": "number", "exclusiveMinimum": 0 },
         "small_height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "small_mass_kg": { "type": "number", "exclusiveMinimum": 0 },
+        "large_base_width_m": { "type": "number", "exclusiveMinimum": 0 },
         "large_radius_m": { "type": "number", "exclusiveMinimum": 0 },
-        "large_height_m": { "type": "number", "exclusiveMinimum": 0 }
+        "large_height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "large_mass_kg": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "as_state_machine": {
+      "type": "object",
+      "required": ["min_ready_dwell_s", "max_ebs_reaction_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "min_ready_dwell_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Minimum time in AS_READY before RES Go can transition to AS_DRIVING (FSG T14.9: 5.0 s)"
+        },
+        "max_ebs_reaction_ms": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Maximum allowed delay from SDC open to start of deceleration (FSG T15: 200 ms)"
+        }
       }
     },
     "disciplines": {
@@ -51,11 +80,20 @@
         "trackdrive": { "$ref": "#/$defs/timed_discipline" },
         "ebs_test": {
           "type": "object",
-          "required": ["min_trigger_speed_m_s", "max_stopping_distance_m", "timeout_s"],
+          "required": [
+            "min_trigger_speed_m_s",
+            "max_accel_distance_m",
+            "max_stopping_distance_m",
+            "max_reaction_time_ms",
+            "timeout_s"
+          ],
           "additionalProperties": false,
           "properties": {
             "min_trigger_speed_m_s": { "type": "number", "exclusiveMinimum": 0 },
+            "max_accel_distance_m": { "type": "number", "exclusiveMinimum": 0 },
             "max_stopping_distance_m": { "type": "number", "exclusiveMinimum": 0 },
+            "min_avg_decel_m_s2": { "type": "number", "exclusiveMinimum": 0 },
+            "max_reaction_time_ms": { "type": "number", "exclusiveMinimum": 0 },
             "timeout_s": { "type": "number", "exclusiveMinimum": 0 }
           }
         },
@@ -79,24 +117,59 @@
     }
   },
   "$defs": {
+    "scoring_config": {
+      "type": "object",
+      "required": ["formula", "max_points", "p_min_ratio", "t_max_factor"],
+      "additionalProperties": false,
+      "properties": {
+        "formula": {
+          "type": "string",
+          "enum": ["quadratic", "linear"],
+          "description": "quadratic = FSG D9.1.1; linear = FSG D9.3.2 (DC Autocross)"
+        },
+        "max_points": { "type": "number", "minimum": 0 },
+        "p_min_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "t_max_factor": { "type": "number", "exclusiveMinimum": 1 },
+        "multi_run_mode": {
+          "type": "string",
+          "enum": ["best_run", "min_first_or_avg_two"]
+        },
+        "per_lap_bonus_points": { "type": "number", "minimum": 0 },
+        "unsafe_stop_is_dq": { "type": "boolean" },
+        "unsafe_stop_penalty_points": { "type": "number", "minimum": 0 },
+        "reference_t_min_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Optional fixed benchmark reference T_min for single-team offline scoring"
+        }
+      }
+    },
     "timed_discipline": {
       "type": "object",
       "required": [
         "laps",
         "cone_hit_penalty_s",
         "off_course_penalty_s",
+        "off_course_rule",
         "dnf_timeout_s",
-        "stop_after_finish"
+        "stop_after_finish",
+        "scoring"
       ],
       "additionalProperties": false,
       "properties": {
         "laps": { "type": "integer", "minimum": 1 },
         "separate_exploration_lap": { "type": "boolean" },
+        "external_last_lap_signal": { "type": "boolean" },
+        "allow_prior_map_reuse": { "type": "boolean" },
+        "staging_offset_m": { "type": "number", "minimum": 0 },
         "cone_hit_penalty_s": { "type": "number", "minimum": 0 },
         "off_course_penalty_s": { "type": "number", "minimum": 0 },
         "off_course_is_dnf": { "type": "boolean" },
+        "off_course_rule": {
+          "type": "string",
+          "enum": ["all_four_wheels", "centerline_exit"]
+        },
         "dnf_timeout_s": { "type": "number", "exclusiveMinimum": 0 },
-        "max_points": { "type": "number", "minimum": 0 },
         "stop_after_finish": {
           "type": "object",
           "required": ["required", "max_distance_m", "max_time_s", "max_speed_m_s"],
@@ -107,7 +180,8 @@
             "max_time_s": { "type": "number", "minimum": 0 },
             "max_speed_m_s": { "type": "number", "minimum": 0 }
           }
-        }
+        },
+        "scoring": { "$ref": "#/$defs/scoring_config" }
       }
     }
   }

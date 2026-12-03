@@ -51,7 +51,11 @@
       "properties": {
         "material": { "type": "string", "enum": ["asphalt", "concrete", "wet_asphalt"] },
         "friction_mu": { "type": "number", "exclusiveMinimum": 0 },
-        "roughness_iso_class": { "type": "string", "enum": ["A", "B", "C", "D"] }
+        "roughness_iso_class": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "painted_limit_lines": {
+          "type": "boolean",
+          "description": "True on Skidpad and Trackdrive (chalk limit lines); false on Acceleration and EBS Test"
+        }
       }
     },
     "start_pose": {
