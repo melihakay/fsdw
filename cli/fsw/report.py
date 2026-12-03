@@ -24,6 +24,7 @@ def render_html_report(
     trajectory: list[tuple[float, float, float]],
     laps: list[dict[str, Any]],
     events: list[dict[str, Any]],
+    metrics: dict[str, Any] | None = None,
 ) -> None:
     xs = [c["x"] for c in cones] + [p[0] for p in trajectory]
     ys = [c["y"] for c in cones] + [p[1] for p in trajectory]
@@ -78,6 +79,32 @@ def render_html_report(
     discipline = html.escape(metadata["scenario"]["discipline"])
     mcap_name = html.escape(Path(metadata["artifacts"]["mcap"]).name)
 
+    metrics_panel = ""
+    if metrics:
+        pc = metrics.get("planning_control", {})
+        est = metrics.get("estimation", {})
+        lap_split = metrics.get("laps", {})
+        cl_rmse = pc.get("centerline_rmse_m")
+        cl_max = pc.get("centerline_max_m")
+        cl_rmse_s = f"{cl_rmse:.3f} m" if cl_rmse is not None else "n/a"
+        cl_max_s = f"{cl_max:.3f} m" if cl_max is not None else "n/a"
+        exp = lap_split.get("exploration_lap")
+        rl = lap_split.get("racing_laps", {})
+        exp_s = f"{exp['lap_time_s']:.3f} s" if exp else "n/a"
+        race_mean_s = f"{rl['mean_time_s']:.3f} s" if rl.get("mean_time_s") is not None else "n/a"
+        nees_s = f"{est['nees_mean']:.2f}" if est.get("nees_mean") is not None else "unavailable"
+        metrics_panel = f"""
+  <div class="panel">
+    <h2>Module Metrics</h2>
+    <div class="grid">
+      <div class="card"><div class="label">Centerline RMSE</div><div class="val">{cl_rmse_s}</div></div>
+      <div class="card"><div class="label">Centerline Max Dev</div><div class="val">{cl_max_s}</div></div>
+      <div class="card"><div class="label">Lap 1 (Exploration)</div><div class="val">{exp_s}</div></div>
+      <div class="card"><div class="label">Racing Laps Mean</div><div class="val">{race_mean_s}</div></div>
+      <div class="card"><div class="label">Filter NEES</div><div class="val">{nees_s}</div></div>
+    </div>
+  </div>"""
+
     doc = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -123,6 +150,7 @@ def render_html_report(
       {''.join(cone_svg_parts)}
     </svg>
   </div>
+  {metrics_panel}
 
   <div class="panel">
     <h2>Laps</h2>

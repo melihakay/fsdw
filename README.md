@@ -41,10 +41,22 @@ docker run --rm --memory=6g --user 1000:1000 -e HOME=/tmp \
   -v "$(pwd)/ros:/ws:z" fsw-jazzy-dev \
   bash -c "source /opt/ros/jazzy/setup.bash && colcon build --parallel-workers 2 --packages-select fsw_msgs --cmake-args -DBUILD_TESTING=ON && colcon test --packages-select fsw_msgs"
 
-# Build headless C++20 core and run an auto-follow simulation
+# Build headless C++20 core (with Open-Car-Dynamics + 3D LiDAR) and run benchmark suite
+./third_party/fetch_ocd.sh
 docker run --rm --memory=6g --user 1000:1000 -e HOME=/tmp \
   -v "$(pwd):/repo:z" -w /repo fsw-jazzy-dev \
-  bash -c "cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release && cmake --build core/build -j4 && ctest --test-dir core/build --output-on-failure && PYTHONPATH=cli:core/build python3 -m fsw run --track spec/examples/track_skidpad.yaml"
+  bash -c "cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DFSW_ENABLE_OCD=ON && cmake --build core/build -j4 && ctest --test-dir core/build --output-on-failure && PYTHONPATH=cli:core/build python3 -m fsw bench --seed 7"
+```
+
+### Python Gymnasium RL Environment (In-Process C++20, Zero ROS Overhead)
+
+```python
+import gymnasium as gym
+import fsw  # registers fsw/Trackdrive-v0, fsw/Skidpad-v0, fsw/Acceleration-v0
+
+env = gym.make("fsw/Trackdrive-v0", obs="cone_map", track="random", seed=7)
+obs, info = env.reset()
+obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 ```
 
 ## Documentation

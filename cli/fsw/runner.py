@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from fsw.mcap_writer import McapWriter
+from fsw.metrics import evaluate_mcap_run
 from fsw.report import render_html_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -190,6 +191,7 @@ def run_simulation(
     max_lat_accel: float = 8.0,
     max_sim_time_s: float = 60.0,
     run_id: str | None = None,
+    dynamics_backend: str | None = None,
 ) -> dict[str, Any]:
     core = _import_core()
 
@@ -207,7 +209,7 @@ def run_simulation(
     af.wheelbase_m = vp.wheelbase_m
 
     oc = core.OrchestratorConfig()
-    oc.dynamics_backend = profile_raw["dynamics"]["backend"]
+    oc.dynamics_backend = dynamics_backend or profile_raw["dynamics"]["backend"]
     oc.clock_mode = core.ClockMode.STEP_SYNCED
     oc.drive_mode = core.DriveMode.AUTO_FOLLOW
     oc.perception_mode = core.PerceptionMode.RAW
@@ -425,6 +427,11 @@ def run_simulation(
     }
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
+    cl_pts = [(float(p["x"]), float(p["y"])) for p in track_raw.get("centerline", [])]
+    metrics = evaluate_mcap_run(mcap_path, centerline=cl_pts, closed_loop=bool(track.closed_loop))
+    metrics_path = run_dir / "metrics.json"
+    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+
     live_cones = [
         {
             "id": c.id,
@@ -435,13 +442,15 @@ def run_simulation(
         }
         for c in orch.live_cones()
     ]
-    render_html_report(report_path, metadata, summary, live_cones, trajectory, all_laps, all_events)
+    render_html_report(report_path, metadata, summary, live_cones, trajectory, all_laps, all_events, metrics=metrics)
 
     return {
         "run_dir": str(run_dir),
         "mcap": str(mcap_path),
         "metadata": str(metadata_path),
+        "metrics_path": str(metrics_path),
         "report": str(report_path),
         "summary": summary,
+        "metrics": metrics,
         "metadata_obj": metadata,
     }

@@ -16,7 +16,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake libboost-dev libeigen3-dev pybind11-dev python3-dev python3-yaml python3-jsonschema
+            build-essential cmake libboost-math-dev libeigen3-dev pybind11-dev python3-dev python3-yaml python3-jsonschema python3-pytest
 
       - name: Fetch TUMFTM Open-Car-Dynamics (pinned)
         run: ./third_party/fetch_ocd.sh
@@ -55,6 +55,9 @@ jobs:
           assert m1['simulator']['lidar_raycaster'] == 'fsw-headless-raycaster'
           print(f'Metadata schema, OCD backend & MCAP determinism OK ({h1[:16]}...)')
           "
+
+      - name: Run evaluation metrics, fsw bench, and Gymnasium tests
+        run: PYTHONPATH=cli:core/build pytest -v -s cli/tests/test_metrics_bench_gym.py
 
   ros2-trackdrive-benchmark:
     runs-on: ubuntu-latest
