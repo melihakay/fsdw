@@ -23,6 +23,7 @@ EXAMPLES: list[tuple[str, str]] = [
     ("schemas/run_metadata.schema.json", "examples/run_metadata.json"),
     ("schemas/track.schema.json", "examples/track_acceleration.yaml"),
     ("schemas/track.schema.json", "examples/track_skidpad.yaml"),
+    ("schemas/track.schema.json", "examples/track_trackdrive.yaml"),
     ("schemas/rules.schema.json", "examples/rules_fsg_2026.yaml"),
     ("schemas/rules.schema.json", "examples/rules_fs_ai_2026.yaml"),
 ]
