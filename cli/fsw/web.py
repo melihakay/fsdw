@@ -5,8 +5,8 @@ Zero external database or Node dependencies:
   - GET /runs               List/filter runs (?source=&track=&discipline=)
   - GET /runs/{id}          Run metadata + metrics JSON
   - GET /runs/{id}/report   Embedded static HTML run report
-  - GET /runs/{id}/rrd      On-demand Rerun 3D recording (.rrd, CORS + Range)
-  - GET /runs/{id}/mcap     Download/stream run.mcap (CORS + Range)
+  - GET /runs/{id}/run.rrd  On-demand Rerun 3D recording (.rrd, CORS + Range; alias: /rrd)
+  - GET /runs/{id}/run.mcap Download/stream run.mcap (CORS + Range; alias: /mcap)
   - GET /benchmarks         List local benchmark suites
 """
 
@@ -82,14 +82,14 @@ def _render_dashboard(
         elapsed = m.get("elapsed_time_s")
         time_s = f"{elapsed:.3f} s" if isinstance(elapsed, (int, float)) else "-"
         report_link = f'<a href="/runs/{rid}/report">Report</a>' if r["has_report"] else "-"
-        rrd_url = urllib.parse.quote(f"{host_url}/runs/{rid}/rrd", safe="")
+        rrd_url = urllib.parse.quote(f"{host_url}/runs/{rid}/run.rrd", safe="")
         if r["has_mcap"] and rerun_port:
             rerun_link = f'<a href="http://{hostname}:{rerun_port}/?url={rrd_url}" target="_blank">Rerun 3D</a>'
         elif r["has_mcap"]:
             rerun_link = f'<a href="https://app.rerun.io/version/latest/?url={rrd_url}" target="_blank">Rerun 3D</a>'
         else:
             rerun_link = "-"
-        mcap_link = f'<a href="/runs/{rid}/mcap">MCAP</a>' if r["has_mcap"] else "-"
+        mcap_link = f'<a href="/runs/{rid}/run.mcap">MCAP</a>' if r["has_mcap"] else "-"
         return (
             f"<tr><td><code>{rid}</code></td><td>{track}</td><td>{disc}</td>"
             f"<td>{time_s}</td><td>{badge}</td><td>{report_link} · {rerun_link} · {mcap_link}</td></tr>"
@@ -200,6 +200,7 @@ def create_server(
                     self.send_response(HTTPStatus.PARTIAL_CONTENT)
                     self.send_header("Content-Type", content_type)
                     self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
                     self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                     self.send_header("Content-Length", str(len(chunk)))
@@ -212,6 +213,7 @@ def create_server(
             self.send_header("Content-Type", content_type)
             self.send_header("Access-Control-Allow-Origin", "*")
             if allow_range:
+                self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
                 self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(total))
             self.end_headers()
@@ -281,13 +283,13 @@ def create_server(
                     data = (Path(r["run_dir"]) / "report.html").read_bytes()
                     self._send_bytes(data, "text/html; charset=utf-8", head_only=head_only)
                     return
-                if parts[1] == "mcap" and r["has_mcap"]:
+                if parts[1] in ("mcap", "run.mcap") and r["has_mcap"]:
                     data = (Path(r["run_dir"]) / "run.mcap").read_bytes()
                     self._send_bytes(
                         data, "application/octet-stream", head_only=head_only, allow_range=True
                     )
                     return
-                if parts[1] == "rrd" and r["has_mcap"]:
+                if parts[1] in ("rrd", "run.rrd") and r["has_mcap"]:
                     run_dir_p = Path(r["run_dir"])
                     rrd_p = run_dir_p / "run.rrd"
                     if not rrd_p.exists():

@@ -247,12 +247,13 @@ def test_local_web_ui_endpoints(tmp_path: Path) -> None:
             assert "r-2026-12-03-web-sim" in body
             assert "r-2026-12-03-web-car" in body
             assert "rerun" in body.lower()
+            assert "run.rrd" in body
 
         with urllib.request.urlopen(f"{base}/runs?source=vehicle") as resp:
             runs = json.loads(resp.read().decode("utf-8"))
             assert len(runs) == 1 and runs[0]["run_id"] == "r-2026-12-03-web-car"
 
-        with urllib.request.urlopen(f"{base}/runs/r-2026-12-03-web-sim/mcap") as resp:
+        with urllib.request.urlopen(f"{base}/runs/r-2026-12-03-web-sim/run.mcap") as resp:
             assert resp.headers.get("Access-Control-Allow-Origin") == "*"
             raw = resp.read()
             assert raw[:8] == b"\x89MCAP0\r\n"
@@ -260,7 +261,7 @@ def test_local_web_ui_endpoints(tmp_path: Path) -> None:
         try:
             import rerun  # noqa: F401
 
-            with urllib.request.urlopen(f"{base}/runs/r-2026-12-03-web-sim/rrd") as resp:
+            with urllib.request.urlopen(f"{base}/runs/r-2026-12-03-web-sim/run.rrd") as resp:
                 assert resp.status == 200
                 assert resp.headers.get("Access-Control-Allow-Origin") == "*"
                 rrd_raw = resp.read()
