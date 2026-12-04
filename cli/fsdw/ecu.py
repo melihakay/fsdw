@@ -676,7 +676,9 @@ class InProcessEcuPlantLink(EcuPlantLink):
                 self.can_bus.send(f)
 
         for frame in self.can_bus.recv_all():
-            if frame.timestamp_s <= 0.0:
+            # External CAN transports (SocketCAN / UDP-CAN) do not share sender clocks with
+            # the vehicle ECU; stamp arrival with the ECU's own simulation time just like real hardware.
+            if not self._is_loopback or frame.timestamp_s <= 0.0:
                 frame = CanFrame(timestamp_s=plant.sim_time_s, frame_id=frame.frame_id, data=frame.data)
             self.plugin.on_rx_frame(frame)
 
