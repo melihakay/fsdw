@@ -1,11 +1,11 @@
-#include "fsw_core/lidar.hpp"
+#include "fsdw_core/lidar.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 
-namespace fsw {
+namespace fsdw {
 
 namespace {
 
@@ -313,4 +313,4 @@ std::string LidarRaycaster::pack_pointcloud2_bytes() const {
   return buf;
 }
 
-}  // namespace fsw
+}  // namespace fsdw

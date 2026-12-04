@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-02
-- **Related**: [core/include/fsw_core/vehicle_model.hpp](../../core/include/fsw_core/vehicle_model.hpp), [core/src/ocd_vehicle_model.cpp](../../core/src/ocd_vehicle_model.cpp), [core/src/single_track_mf.cpp](../../core/src/single_track_mf.cpp)
+- **Related**: [core/include/fsdw_core/vehicle_model.hpp](../../core/include/fsdw_core/vehicle_model.hpp), [core/src/ocd_vehicle_model.cpp](../../core/src/ocd_vehicle_model.cpp), [core/src/single_track_mf.cpp](../../core/src/single_track_mf.cpp)
 
 ## Context
 
@@ -14,15 +14,15 @@ Most existing Formula Student simulators couple physics, sensor simulation, and 
 
 ## Decision
 
-1. **Headless C++20 simulation core (`fsw_core`)**:
-   - Implement the orchestrator, race control, inertial/GNSS/LiDAR sensor models, and vehicle dynamics interface in standalone C++20 with zero ROS 2 or game-engine dependencies, exposed to Python via `pybind11` (`_fsw_core`).
+1. **Headless C++20 simulation core (`fsdw_core`)**:
+   - Implement the orchestrator, race control, inertial/GNSS/LiDAR sensor models, and vehicle dynamics interface in standalone C++20 with zero ROS 2 or game-engine dependencies, exposed to Python via `pybind11` (`_fsdw_core`).
 2. **Pluggable `IVehicleModel` interface**:
    - Define a single step interface (`step(controls, dt) -> state + wheel states`).
    - Ship **TUMFTM Open-Car-Dynamics (OCD)** (`ocd` backend, fetched via `third_party/fetch_ocd.sh`) as the default racing-grade dynamics backend (Magic Formula tyres, drivetrain, steering actuator, aero, sub-10 µs step time).
    - Ship a zero-external-dependency **`single-track-mf`** fallback backend for ultra-fast builds, RL rollouts, and lightweight environments.
    - Leave room for optional high-fidelity backends (e.g., Project Chrono::Vehicle or team adapters).
 3. **Optional camera-only rendering**:
-   - Keep CARLA 1.0 (UE5) strictly optional and limited to camera frame rendering with physics disabled (car pose teleported from `fsw_core` 6-DOF state). Race control and ground truth never read from CARLA.
+   - Keep CARLA 1.0 (UE5) strictly optional and limited to camera frame rendering with physics disabled (car pose teleported from `fsdw_core` 6-DOF state). Race control and ground truth never read from CARLA.
 
 ## Alternatives Considered
 
@@ -33,4 +33,4 @@ Most existing Formula Student simulators couple physics, sensor simulation, and 
 ## Consequences
 
 - **Positive**: Sub-millisecond headless simulation; runs on a 16 GB RAM CPU-only CI runner or laptop; clean swap between `ocd` and `single-track-mf` via config; deterministic ground truth.
-- **Negative**: Requires maintaining C++20 + CMake + pybind11 bindings alongside Python tooling and fetching OCD (`libboost-dev` dependency) when `FSW_ENABLE_OCD=ON`.
+- **Negative**: Requires maintaining C++20 + CMake + pybind11 bindings alongside Python tooling and fetching OCD (`libboost-dev` dependency) when `FSDW_ENABLE_OCD=ON`.

@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from fsw.cli import main as fsw_main
-from fsw.runner import REPO_ROOT, _import_core, load_rules, load_vehicle_profile
-from fsw.trackgen import (
+from fsdw.cli import main as fsdw_main
+from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_vehicle_profile
+from fsdw.trackgen import (
     _point_to_polyline_min_dist,
     generate_track,
     track_dict_to_core,
@@ -186,12 +186,12 @@ def test_closed_loop_orchestrator_autofollow_finishes_three_seeds() -> None:
 
 def test_cli_track_generate_and_validate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out_file = tmp_path / "gen_track.yaml"
-    rc_gen = fsw_main(["track", "generate", "--seed", "11", "--discipline", "trackdrive", "--out", str(out_file)])
+    rc_gen = fsdw_main(["track", "generate", "--seed", "11", "--discipline", "trackdrive", "--out", str(out_file)])
     assert rc_gen == 0
     assert out_file.exists()
 
     capsys.readouterr()
-    rc_val = fsw_main(["track", "validate", str(out_file), "--json"])
+    rc_val = fsdw_main(["track", "validate", str(out_file), "--json"])
     assert rc_val == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["valid"] is True

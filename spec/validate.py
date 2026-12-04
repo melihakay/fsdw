@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate FS Workbench spec schemas, examples, OpenAPI spec, and version alignment.
+"""Validate FSD Workbench spec schemas, examples, OpenAPI spec, and version alignment.
 
 Uses `jsonschema` (Draft 2020-12) when installed (e.g. in CI), and falls back to a
 built-in recursive Draft 2020-12 subset validator so local checks work offline.
@@ -127,8 +127,8 @@ def validate_instance(data: Any, schema: dict[str, Any]) -> tuple[list[str], str
         return _validate_fallback(data, schema, schema), "builtin-fallback"
 
 
-def check_fsw_msgs_syntax(msgs_dir: Path) -> list[str]:
-    """Static sanity checks on fsw_msgs if checked out locally under ros/src/fsw_msgs."""
+def check_fsdw_msgs_syntax(msgs_dir: Path) -> list[str]:
+    """Static sanity checks on fsdw_msgs if checked out locally under ros/src/fsdw_msgs."""
     errors: list[str] = []
     if not msgs_dir.exists():
         return errors
@@ -138,16 +138,16 @@ def check_fsw_msgs_syntax(msgs_dir: Path) -> list[str]:
         for f in sorted((msgs_dir / kind).glob(f"*.{kind}")):
             rel = f"{kind}/{f.name}"
             if rel not in cmake_text:
-                errors.append(f"fsw_msgs: {rel} is not listed in CMakeLists.txt")
+                errors.append(f"fsdw_msgs: {rel} is not listed in CMakeLists.txt")
             text = f.read_text(encoding="utf-8")
             if kind == "srv" and "\n---\n" not in text:
-                errors.append(f"fsw_msgs: {rel} missing '---' separator")
+                errors.append(f"fsdw_msgs: {rel} missing '---' separator")
             for lineno, raw in enumerate(text.splitlines(), 1):
                 line = raw.split("#", 1)[0].strip()
                 if not line or line == "---":
                     continue
                 if line.endswith(";") or line.endswith(","):
-                    errors.append(f"fsw_msgs: {rel}:{lineno} trailing punctuation not allowed")
+                    errors.append(f"fsdw_msgs: {rel}:{lineno} trailing punctuation not allowed")
     return errors
 
 
@@ -180,17 +180,17 @@ def main() -> int:
     else:
         print(f"OK   api/openapi.yaml (version {spec_version})")
 
-    msgs_dir = REPO_ROOT / "ros/src/fsw_msgs"
+    msgs_dir = REPO_ROOT / "ros/src/fsdw_msgs"
     if msgs_dir.exists():
         pkg_xml = (msgs_dir / "package.xml").read_text(encoding="utf-8")
         m = re.search(r"<version>([^<]+)</version>", pkg_xml)
         pkg_ver = m.group(1).strip() if m else None
         if pkg_ver != spec_version:
-            all_errors.append(f"fsw_msgs/package.xml version {pkg_ver!r} != spec/VERSION {spec_version!r}")
-        msg_errs = check_fsw_msgs_syntax(msgs_dir)
+            all_errors.append(f"fsdw_msgs/package.xml version {pkg_ver!r} != spec/VERSION {spec_version!r}")
+        msg_errs = check_fsdw_msgs_syntax(msgs_dir)
         all_errors.extend(msg_errs)
         if not msg_errs and pkg_ver == spec_version:
-            print(f"OK   ros/src/fsw_msgs static checks (version {pkg_ver})")
+            print(f"OK   ros/src/fsdw_msgs static checks (version {pkg_ver})")
 
     if all_errors:
         print("\nValidation failed:", file=sys.stderr)

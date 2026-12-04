@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fsw.dev/schemas/v0.1.0/vehicle_profile.schema.json",
-  "title": "FS Workbench Vehicle Profile",
+  "$id": "https://fsdw.dev/schemas/v0.1.0/vehicle_profile.schema.json",
+  "title": "FSD Workbench Vehicle Profile",
   "description": "Versioned vehicle hardware, sensor calibration, dynamics, actuation, and ECU definition.",
   "type": "object",
   "required": [

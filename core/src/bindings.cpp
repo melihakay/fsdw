@@ -1,13 +1,13 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
-#include "fsw_core/orchestrator.hpp"
+#include "fsdw_core/orchestrator.hpp"
 
 namespace py = pybind11;
-using namespace fsw;
+using namespace fsdw;
 
-PYBIND11_MODULE(_fsw_core, m) {
-  m.doc() = "FS Workbench headless C++20 simulation core (dynamics, race control, sensors, auto-follow)";
+PYBIND11_MODULE(_fsdw_core, m) {
+  m.doc() = "FSD Workbench headless C++20 simulation core (dynamics, race control, sensors, auto-follow)";
 
   py::enum_<ClockMode>(m, "ClockMode")
       .value("STEP_SYNCED", ClockMode::StepSynced)

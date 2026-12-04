@@ -1,24 +1,24 @@
 services:
   db:
-    image: ${FSW_POSTGRES_IMAGE:-postgres:16-alpine}
+    image: ${FSDW_POSTGRES_IMAGE:-postgres:16-alpine}
     mem_limit: 512m
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-fsw}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fsw}
-      POSTGRES_DB: ${POSTGRES_DB:-fsw}
+      POSTGRES_USER: ${POSTGRES_USER:-fsdw}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fsdw}
+      POSTGRES_DB: ${POSTGRES_DB:-fsdw}
     ports:
-      - "${FSW_DB_PORT:-5432}:5432"
+      - "${FSDW_DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fsw} -d ${POSTGRES_DB:-fsw}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fsdw} -d ${POSTGRES_DB:-fsdw}"]
       interval: 5s
       timeout: 3s
       retries: 15
       start_period: 5s
 
   objectstore:
-    image: ${FSW_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.45}
+    image: ${FSDW_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.45}
     mem_limit: 512m
     command:
       - server
@@ -26,7 +26,7 @@ services:
       - -s3.config=/etc/seaweedfs/s3_config.json
       - -dir=/data
     ports:
-      - "${FSW_S3_PORT:-8333}:8333"
+      - "${FSDW_S3_PORT:-8333}:8333"
     volumes:
       - ./s3_config.json:/etc/seaweedfs/s3_config.json:ro,z
       - s3data:/data
@@ -38,7 +38,7 @@ services:
       start_period: 5s
 
   web:
-    image: ${FSW_DEV_IMAGE:-fsw-jazzy-dev}
+    image: ${FSDW_DEV_IMAGE:-fsdw-jazzy-dev}
     mem_limit: 2g
     user: "1000:1000"
     working_dir: /repo
@@ -48,15 +48,15 @@ services:
       HOME: /tmp
       RERUN_ANALYTICS: "0"
       PYTHONPATH: /repo/cli:/repo/core/build
-      FSW_DB_DSN: postgresql://${POSTGRES_USER:-fsw}:${POSTGRES_PASSWORD:-fsw}@db:5432/${POSTGRES_DB:-fsw}
-      FSW_S3_ENDPOINT: http://objectstore:8333
-      FSW_S3_BUCKET: ${FSW_S3_BUCKET:-fsw-runs}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-fsw-access-key}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-fsw-secret-key}
+      FSDW_DB_DSN: postgresql://${POSTGRES_USER:-fsdw}:${POSTGRES_PASSWORD:-fsdw}@db:5432/${POSTGRES_DB:-fsdw}
+      FSDW_S3_ENDPOINT: http://objectstore:8333
+      FSDW_S3_BUCKET: ${FSDW_S3_BUCKET:-fsdw-runs}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-fsdw-access-key}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-fsdw-secret-key}
     command:
       - python3
       - -m
-      - fsw.web
+      - fsdw.web
       - --store
       - platform
       - --host
@@ -68,9 +68,9 @@ services:
       - --rerun-grpc-port
       - "9876"
     ports:
-      - "${FSW_WEB_PORT:-8080}:8080"
-      - "${FSW_RERUN_PORT:-9090}:9090"
-      - "${FSW_RERUN_GRPC_PORT:-9876}:9876"
+      - "${FSDW_WEB_PORT:-8080}:8080"
+      - "${FSDW_RERUN_PORT:-9090}:9090"
+      - "${FSDW_RERUN_GRPC_PORT:-9876}:9876"
     depends_on:
       db:
         condition: service_healthy
@@ -78,7 +78,7 @@ services:
         condition: service_healthy
 
   worker:
-    image: ${FSW_DEV_IMAGE:-fsw-jazzy-dev}
+    image: ${FSDW_DEV_IMAGE:-fsdw-jazzy-dev}
     mem_limit: 2g
     user: "1000:1000"
     working_dir: /repo
@@ -88,15 +88,15 @@ services:
       HOME: /tmp
       RERUN_ANALYTICS: "0"
       PYTHONPATH: /repo/cli:/repo/core/build
-      FSW_DB_DSN: postgresql://${POSTGRES_USER:-fsw}:${POSTGRES_PASSWORD:-fsw}@db:5432/${POSTGRES_DB:-fsw}
-      FSW_S3_ENDPOINT: http://objectstore:8333
-      FSW_S3_BUCKET: ${FSW_S3_BUCKET:-fsw-runs}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-fsw-access-key}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-fsw-secret-key}
+      FSDW_DB_DSN: postgresql://${POSTGRES_USER:-fsdw}:${POSTGRES_PASSWORD:-fsdw}@db:5432/${POSTGRES_DB:-fsdw}
+      FSDW_S3_ENDPOINT: http://objectstore:8333
+      FSDW_S3_BUCKET: ${FSDW_S3_BUCKET:-fsdw-runs}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-fsdw-access-key}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-fsdw-secret-key}
     command:
       - python3
       - -m
-      - fsw
+      - fsdw
       - platform
       - worker
     depends_on:

@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
-  title: FS Workbench Platform API
+  title: FSD Workbench Platform API
   version: 0.1.0
   description: >
     Draft REST API for managing runs, artifacts, simulation/benchmark jobs,
-    datasets, and stack versions (implemented in Phase 3; wrapped by the fsw CLI).
+    datasets, and stack versions (implemented in Phase 3; wrapped by the fsdw CLI).
 paths:
   /runs:
     get:

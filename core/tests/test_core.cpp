@@ -1,10 +1,10 @@
-#include "fsw_core/orchestrator.hpp"
+#include "fsdw_core/orchestrator.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <iostream>
 
-using namespace fsw;
+using namespace fsdw;
 
 namespace {
 
@@ -113,7 +113,7 @@ void test_determinism_and_auto_follow_accel() {
             << s1.race.elapsed_time << " s (stopped cleanly)\n";
 }
 
-#ifdef FSW_ENABLE_OCD
+#ifdef FSDW_ENABLE_OCD
 void test_open_car_dynamics_backend() {
   Track t = make_accel_track();
   DisciplineRules r;
@@ -223,7 +223,7 @@ int main() {
   test_scoring_formulas();
   test_determinism_and_auto_follow_accel();
   test_lidar_raycaster_and_toppled_cones();
-#ifdef FSW_ENABLE_OCD
+#ifdef FSDW_ENABLE_OCD
   test_open_car_dynamics_backend();
 #endif
   return 0;

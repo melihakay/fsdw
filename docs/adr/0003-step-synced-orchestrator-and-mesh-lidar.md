@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-02
-- **Related**: [core/include/fsw_core/orchestrator.hpp](../../core/include/fsw_core/orchestrator.hpp), [core/include/fsw_core/lidar.hpp](../../core/include/fsw_core/lidar.hpp), [core/include/fsw_core/race_control.hpp](../../core/include/fsw_core/race_control.hpp)
+- **Related**: [core/include/fsdw_core/orchestrator.hpp](../../core/include/fsdw_core/orchestrator.hpp), [core/include/fsdw_core/lidar.hpp](../../core/include/fsdw_core/lidar.hpp), [core/include/fsdw_core/race_control.hpp](../../core/include/fsdw_core/race_control.hpp)
 
 ## Context
 

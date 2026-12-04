@@ -1,11 +1,11 @@
 {
   "identities": [
     {
-      "name": "fsw",
+      "name": "fsdw",
       "credentials": [
         {
-          "accessKey": "fsw-access-key",
-          "secretKey": "fsw-secret-key"
+          "accessKey": "fsdw-access-key",
+          "secretKey": "fsdw-secret-key"
         }
       ],
       "actions": [

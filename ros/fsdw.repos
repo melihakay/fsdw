@@ -1,0 +1,6 @@
+# External ROS 2 repositories imported into ros/src via vcstool.
+repositories:
+  fsdw_msgs:
+    type: git
+    url: https://github.com/melihakay/fsdw_msgs.git
+    version: main

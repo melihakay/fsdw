@@ -1,10 +1,10 @@
-#include "fsw_core/vehicle_model.hpp"
+#include "fsdw_core/vehicle_model.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
-namespace fsw {
+namespace fsdw {
 
 namespace {
 constexpr double kGravity = 9.80665;
@@ -187,7 +187,7 @@ std::unique_ptr<IVehicleModel> create_vehicle_model(
     const std::string& backend,
     const VehicleParams& params) {
   if (backend == "open-car-dynamics") {
-#ifdef FSW_ENABLE_OCD
+#ifdef FSDW_ENABLE_OCD
     return create_ocd_vehicle_model(params);
 #else
     return std::make_unique<SingleTrackMFModel>(params);
@@ -199,4 +199,4 @@ std::unique_ptr<IVehicleModel> create_vehicle_model(
   throw std::invalid_argument("Unsupported dynamics backend: " + backend);
 }
 
-}  // namespace fsw
+}  // namespace fsdw

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fsw.dev/schemas/v0.1.0/run_metadata.schema.json",
-  "title": "FS Workbench Run Metadata",
+  "$id": "https://fsdw.dev/schemas/v0.1.0/run_metadata.schema.json",
+  "title": "FSD Workbench Run Metadata",
   "description": "Immutable provenance record stored alongside every simulation, compute-in-the-loop, or real-vehicle MCAP recording.",
   "type": "object",
   "required": [

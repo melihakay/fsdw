@@ -11,8 +11,8 @@ from pathlib import Path
 
 import jsonschema
 
-from fsw.audit import audit_mcap, ingest_car_run
-from fsw.ecu import (
+from fsdw.audit import audit_mcap, ingest_car_run
+from fsdw.ecu import (
     AS_DRIVING,
     AS_EMERGENCY,
     AS_FINISHED,
@@ -24,11 +24,11 @@ from fsw.ecu import (
     ReferenceFsgEcuPlugin,
     replay_can_log,
 )
-from fsw.faults import FaultInjector, FaultSpec
-from fsw.mcap_writer import McapWriter
-from fsw.runner import REPO_ROOT, run_simulation
-from fsw.sysid import fit_coast_down, fit_skidpad_understeer, open_loop_dynamics_check
-from fsw.web import create_server
+from fsdw.faults import FaultInjector, FaultSpec
+from fsdw.mcap_writer import McapWriter
+from fsdw.runner import REPO_ROOT, run_simulation
+from fsdw.sysid import fit_coast_down, fit_skidpad_understeer, open_loop_dynamics_check
+from fsdw.web import create_server
 
 
 def test_pre_ingest_audit_pass_and_flag(tmp_path: Path) -> None:
@@ -58,7 +58,7 @@ def test_pre_ingest_audit_pass_and_flag(tmp_path: Path) -> None:
     # 2. Corrupted MCAP (backward timestamp + missing required topics) fails audit and is flagged
     bad_mcap = tmp_path / "bad.mcap"
     with McapWriter(bad_mcap) as w:
-        ch = w.register_json_channel("/fsw/control/command", "fsw_msgs/ControlCommand")
+        ch = w.register_json_channel("/fsdw/control/command", "fsdw_msgs/ControlCommand")
         w.write_json_message(ch, 2_000_000_000, {"steering_angle": 0.0, "acceleration": 1.0})
         w.write_json_message(ch, 1_000_000_000, {"steering_angle": 0.0, "acceleration": 1.0})  # backward!
     bad_audit = audit_mcap(bad_mcap, recording_profile="ci_minimal")
@@ -148,7 +148,7 @@ def test_dbc_codec_and_fsg_ecu_replay() -> None:
         if t > 5.45:
             break
         fid, data = dbc.encode(
-            "FSW_Stack_Command",
+            "FSDW_Stack_Command",
             {
                 "Steering_target_rad": 0.12,
                 "Accel_target_mps2": 4.5,
@@ -178,7 +178,7 @@ def test_dbc_codec_and_fsg_ecu_replay() -> None:
     # Also verify clean AS_FINISHED transition when stack finishes before watchdog expires
     fin_frames = list(rx_frames[:53])
     fid, data = dbc.encode(
-        "FSW_Stack_Command",
+        "FSDW_Stack_Command",
         {
             "Steering_target_rad": 0.0,
             "Accel_target_mps2": 0.0,

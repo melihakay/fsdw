@@ -1,5 +1,5 @@
 spec_version: "0.1.0"
-profile: reference/fsw-car-2026
+profile: reference/fsdw-car-2026
 version: 1
 ros_distro: jazzy
 
@@ -32,7 +32,7 @@ sensors:
 
 dynamics:
   backend: open-car-dynamics
-  parameters: params/fsw-reference-car.yaml
+  parameters: params/fsdw-reference-car.yaml
   tyre: params/tyre-generic-mf52.yaml
 
 actuation:

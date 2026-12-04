@@ -31,7 +31,7 @@ BO_ 1282 DV_System_Status: 5 VCU
  SG_ Cones_count_actual : 15|8@1+ (1,0) [0|255] "" DATALOGGER
  SG_ Cones_count_all : 23|17@1+ (1,0) [0|131071] "" DATALOGGER
 
-BO_ 1296 FSW_Stack_Command: 8 STACK
+BO_ 1296 FSDW_Stack_Command: 8 STACK
  SG_ Steering_target_rad : 0|16@1- (0.0001,0) [-0.5|0.5] "rad" VCU
  SG_ Accel_target_mps2 : 16|16@1- (0.001,0) [-20|20] "m/s^2" VCU
  SG_ AS_ready : 32|1@1+ (1,0) [0|1] "" VCU

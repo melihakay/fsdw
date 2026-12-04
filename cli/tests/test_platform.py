@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from fsw.bench import run_benchmark_suite
-from fsw.platform.store import FilesystemStore, PlatformStore
-from fsw.platform.worker import process_one_job
-from fsw.runner import REPO_ROOT, run_simulation
-from fsw.simreal import make_synthetic_vehicle_run, run_sim_vs_real
-from fsw.web import create_server
+from fsdw.bench import run_benchmark_suite
+from fsdw.platform.store import FilesystemStore, PlatformStore
+from fsdw.platform.worker import process_one_job
+from fsdw.runner import REPO_ROOT, run_simulation
+from fsdw.simreal import make_synthetic_vehicle_run, run_sim_vs_real
+from fsdw.web import create_server
 
 
 def _get_text(url: str) -> tuple[int, str]:
@@ -175,17 +175,17 @@ def test_filesystem_store_and_upgraded_web_views(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    not os.environ.get("FSW_TEST_DB_DSN") or not os.environ.get("FSW_TEST_S3_ENDPOINT"),
-    reason="Live Postgres/SeaweedFS integration test requires FSW_TEST_DB_DSN and FSW_TEST_S3_ENDPOINT",
+    not os.environ.get("FSDW_TEST_DB_DSN") or not os.environ.get("FSDW_TEST_S3_ENDPOINT"),
+    reason="Live Postgres/SeaweedFS integration test requires FSDW_TEST_DB_DSN and FSDW_TEST_S3_ENDPOINT",
 )
 def test_live_platform_store_postgres_s3_and_worker(tmp_path: Path) -> None:
     pytest.importorskip("psycopg")
     pytest.importorskip("boto3")
 
     store = PlatformStore(
-        dsn=os.environ["FSW_TEST_DB_DSN"],
-        s3_endpoint=os.environ["FSW_TEST_S3_ENDPOINT"],
-        s3_bucket=os.environ.get("FSW_TEST_S3_BUCKET", "fsw-test-runs"),
+        dsn=os.environ["FSDW_TEST_DB_DSN"],
+        s3_endpoint=os.environ["FSDW_TEST_S3_ENDPOINT"],
+        s3_bucket=os.environ.get("FSDW_TEST_S3_BUCKET", "fsdw-test-runs"),
         cache_dir=tmp_path / "cache",
     )
     store.init()

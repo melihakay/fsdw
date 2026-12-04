@@ -9,7 +9,7 @@ jobs:
   spec-and-core:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout fsw
+      - name: Checkout fsdw
         uses: actions/checkout@v4
 
       - name: Install C++ and Python dependencies
@@ -27,18 +27,18 @@ jobs:
 
       - name: Build headless core (with Open-Car-Dynamics + LiDAR ray-caster)
         run: |
-          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DFSW_ENABLE_OCD=ON
+          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DFSDW_ENABLE_OCD=ON
           cmake --build core/build -j4
           ctest --test-dir core/build --output-on-failure
 
       - name: End-to-end headless run and determinism check
         run: |
-          PYTHONPATH=cli:core/build python3 -m fsw run \
+          PYTHONPATH=cli:core/build python3 -m fsdw run \
             --track spec/examples/track_acceleration.yaml \
             --rules spec/examples/rules_fsg_2026.yaml \
             --profile spec/examples/vehicle_profile.yaml \
             --seed 7 --out runs/det_a --run-id r-2026-12-03-ci
-          PYTHONPATH=cli:core/build python3 -m fsw run \
+          PYTHONPATH=cli:core/build python3 -m fsdw run \
             --track spec/examples/track_acceleration.yaml \
             --rules spec/examples/rules_fsg_2026.yaml \
             --profile spec/examples/vehicle_profile.yaml \
@@ -53,7 +53,7 @@ jobs:
           m1 = json.loads(Path('runs/det_a/r-2026-12-03-ci/metadata.json').read_text())
           jsonschema.Draft202012Validator(schema).validate(m1)
           assert m1['simulator']['dynamics'] == 'open-car-dynamics'
-          assert m1['simulator']['lidar_raycaster'] == 'fsw-headless-raycaster'
+          assert m1['simulator']['lidar_raycaster'] == 'fsdw-headless-raycaster'
           print(f'Metadata schema, OCD backend & MCAP determinism OK ({h1[:16]}...)')
           "
 
@@ -65,7 +65,7 @@ jobs:
     container:
       image: ros:jazzy-ros-base
     steps:
-      - name: Checkout fsw
+      - name: Checkout fsdw
         uses: actions/checkout@v4
 
       - name: Install build dependencies
@@ -77,16 +77,16 @@ jobs:
             python3-colcon-common-extensions python3-pip python3-vcstool python3-yaml
           python3 -m pip install --break-system-packages --no-cache-dir "mcap>=1.1.1" "zstandard>=0.21"
 
-      - name: Fetch Open-Car-Dynamics and import fsw_msgs
+      - name: Fetch Open-Car-Dynamics and import fsdw_msgs
         shell: bash
         run: |
           ./third_party/fetch_ocd.sh
-          vcs import ros/src < ros/fsw.repos
+          vcs import ros/src < ros/fsdw.repos
 
       - name: Build C++20 core (OCD + LiDAR) and ROS 2 workspace
         shell: bash
         run: |
-          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DFSW_ENABLE_OCD=ON
+          cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release -DFSDW_ENABLE_OCD=ON
           cmake --build core/build -j4
           source /opt/ros/jazzy/setup.bash
           cd ros
@@ -95,7 +95,7 @@ jobs:
       - name: Closed-loop 10-lap Open-Car-Dynamics + Raw 3D LiDAR Trackdrive benchmark
         shell: bash
         env:
-          FSW_REPO_ROOT: ${{ github.workspace }}
+          FSDW_REPO_ROOT: ${{ github.workspace }}
         run: |
           source /opt/ros/jazzy/setup.bash
           source ros/install/setup.bash
@@ -103,15 +103,15 @@ jobs:
           run_once() {
             local dom=$1
             local out=$2
-            ROS_DOMAIN_ID=$dom ros/install/fsw_reference_stack/lib/fsw_reference_stack/reference_stack \
+            ROS_DOMAIN_ID=$dom ros/install/fsdw_reference_stack/lib/fsdw_reference_stack/reference_stack \
               --ros-args -p input_mode:=raw_lidar -p target_laps:=10 -p target_speed:=11.0 -p max_lat_accel:=6.5 &
             local pid=$!
             sleep 0.3
-            ROS_DOMAIN_ID=$dom ros/install/fsw_sim_node/lib/fsw_sim_node/fsw_sim_node \
+            ROS_DOMAIN_ID=$dom ros/install/fsdw_sim_node/lib/fsdw_sim_node/fsdw_sim_node \
               --ros-args \
-              -p track:="${FSW_REPO_ROOT}/spec/examples/track_trackdrive.yaml" \
-              -p rules:="${FSW_REPO_ROOT}/spec/examples/rules_fsg_2026.yaml" \
-              -p profile:="${FSW_REPO_ROOT}/spec/examples/vehicle_profile.yaml" \
+              -p track:="${FSDW_REPO_ROOT}/spec/examples/track_trackdrive.yaml" \
+              -p rules:="${FSDW_REPO_ROOT}/spec/examples/rules_fsg_2026.yaml" \
+              -p profile:="${FSDW_REPO_ROOT}/spec/examples/vehicle_profile.yaml" \
               -p dynamics_backend:=open-car-dynamics \
               -p drive_mode:=autonomous \
               -p perception_mode:=raw \

@@ -1,4 +1,4 @@
-#include "fsw_core/vehicle_model.hpp"
+#include "fsdw_core/vehicle_model.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 #include "ocd_vehicle_dynamics_double_track_cpp/vehicle_dynamics_model.hpp"
 #include "ocd_vehicle_model_cpp/vehicle_model.hpp"
 
-namespace fsw {
+namespace fsdw {
 
 namespace {
 
@@ -234,4 +234,4 @@ std::unique_ptr<IVehicleModel> create_ocd_vehicle_model(const VehicleParams& par
   return std::make_unique<OpenCarDynamicsModel>(params);
 }
 
-}  // namespace fsw
+}  // namespace fsdw

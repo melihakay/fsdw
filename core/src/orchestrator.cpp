@@ -1,9 +1,9 @@
-#include "fsw_core/orchestrator.hpp"
+#include "fsdw_core/orchestrator.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace fsw {
+namespace fsdw {
 
 Orchestrator::Orchestrator(
     const Track& track,
@@ -145,4 +145,4 @@ bool Orchestrator::is_done() const {
   return st == RaceStatus::Finished || st == RaceStatus::Dnf || st == RaceStatus::Emergency;
 }
 
-}  // namespace fsw
+}  // namespace fsdw

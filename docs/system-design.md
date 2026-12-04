@@ -1,10 +1,10 @@
-# FS Workbench — System Design
+# FSD Workbench — System Design
 
 Dec 2, 2026 · @Melih Akay
 
 ## Overview
 
-FS Workbench is an open-source, end-to-end development platform for Formula Student Driverless teams: one place to develop, test, benchmark and compare a full autonomy stack in simulation and on the real car.
+FSD Workbench is an open-source, end-to-end development platform for Formula Student Driverless teams: one place to develop, test, benchmark and compare a full autonomy stack in simulation and on the real car.
 
 Its core idea is the **run**: any execution of a stack version on a track — in simulation, with the team's own compute in the loop, or on the real vehicle — recorded in one format and scored the same way. Simulation runs additionally carry ground truth.
 
@@ -45,7 +45,7 @@ The workbench reuses proven open-source parts and writes only the glue, race log
 | Stack packaging | One multi-arch container image per stack version | Same image on x86 desktops and Jetson; versions are reproducible |
 | Models | ONNX artifacts; TensorRT engines built on each device | Engines are tied to GPU model and TensorRT version |
 
-The workbench builds and tests its simulator images and `fsw_msgs` for both Jazzy and Humble. Humble teams maintain their own stack images, for Jetson and for x86 SIL runs (see Compute targets).
+The workbench builds and tests its simulator images and `fsdw_msgs` for both Jazzy and Humble. Humble teams maintain their own stack images, for Jetson and for x86 SIL runs (see Compute targets).
 
 Hardware-in-the-loop stops at compute-in-the-loop: the team's real computer runs its stack against the simulator over Ethernet. Over CAN, the simulator can emulate the team's vehicle ECU (see CAN and ECU emulation). Sensor HIL is out of scope.
 
@@ -59,18 +59,18 @@ The workbench has four layers: platform services, the simulation, one ROS 2 inte
 flowchart TB
     Platform["Platform Services (CLI, Web UI, Rerun WASM + gRPC, Postgres, SeaweedFS S3, Worker)"]
     Sim["Headless C++20 Simulation Core (Orchestrator, Open-Car-Dynamics, Race Control, 3D LiDAR, IMU/GNSS)"]
-    Iface["Canonical ROS 2 /fsw Interface (fsw_msgs — Jazzy or Humble) & Official zstd MCAP"]
+    Iface["Canonical ROS 2 /fsdw Interface (fsdw_msgs — Jazzy or Humble) & Official zstd MCAP"]
     Stack["Team / Reference / RL Autonomy Stack (SIL or CIL)"]
-    Car["Real Formula Student Vehicle (Remapped to /fsw/*)"]
+    Car["Real Formula Student Vehicle (Remapped to /fsdw/*)"]
 
     Platform --> Sim
     Sim --> Iface
     Iface <--> Stack
-    Car -->|"fsw upload"| Iface
+    Car -->|"fsdw upload"| Iface
     Iface --> Platform
 ```
 
-The platform starts simulation jobs and stores every recording. The team stack sees only the /fsw topic interface (Jazzy or Humble), so the same image runs against the simulator or on the real car, and both paths produce MCAP runs in one format.
+The platform starts simulation jobs and stores every recording. The team stack sees only the /fsdw topic interface (Jazzy or Humble), so the same image runs against the simulator or on the real car, and both paths produce MCAP runs in one format.
 
 ## Simulation core
 
@@ -100,7 +100,7 @@ while running:
     clock.advance()
 ```
 
-Camera frames are read from CARLA through its C++ client, post-processed once, and published straight onto `/fsw/sensors/*`; CARLA's own ROS 2 publisher is not used, which avoids serialising large images twice.
+Camera frames are read from CARLA through its C++ client, post-processed once, and published straight onto `/fsdw/sensors/*`; CARLA's own ROS 2 publisher is not used, which avoids serialising large images twice.
 
 ### Dynamics backends
 
@@ -152,9 +152,9 @@ Two independent switches set up a session: who drives the car, and what the team
 
 | Mode | Behaviour | Typical use |
 | --- | --- | --- |
-| Manual | Keyboard, gamepad or steering wheel through `/fsw/sim/manual_command`; limits from the vehicle profile | Exploring a track, targeted data collection, checking perception by eye |
+| Manual | Keyboard, gamepad or steering wheel through `/fsdw/sim/manual_command`; limits from the vehicle profile | Exploring a track, targeted data collection, checking perception by eye |
 | Auto-follow | Built-in follower drives the track centreline on ground truth at a set speed, indefinitely, until stopped | Long unattended perception, SLAM and state-estimation sessions, especially compute-in-the-loop |
-| Autonomous | The team stack's `/fsw/control/command` drives | Full-stack runs and benchmarks |
+| Autonomous | The team stack's `/fsdw/control/command` drives | Full-stack runs and benchmarks |
 
 **Auto-follow details**
 
@@ -162,7 +162,7 @@ Two independent switches set up a session: who drives the car, and what the team
 - Controller: pure pursuit on the ground-truth pose; speed = min(target speed, curvature limit from a lateral-acceleration cap). Target speed and cap are set at runtime.
 - Closed tracks loop forever; skidpad repeats its figure-eight; acceleration resets to the start after the finish.
 - Optional seeded lateral offset and speed variation, so estimators see more than one line.
-- Stops on `/fsw/sim/stop` or from the web UI. Race control counts laps but gives no score.
+- Stops on `/fsdw/sim/stop` or from the web UI. Race control counts laps but gives no score.
 - While manual or auto-follow drives, the team stack's commands are recorded but not applied.
 
 ### What the stack receives
@@ -170,8 +170,8 @@ Two independent switches set up a session: who drives the car, and what the team
 | Mode | Published to the stack | Replaces | Typical use |
 | --- | --- | --- | --- |
 | Raw sensors | Camera, LiDAR, IMU, GNSS, vehicle signals | — | Perception, SLAM, full stack |
-| Mock perception | `/fsw/mock/perception/cones`: detections from ground truth with configurable range-dependent noise, misses, false positives and colour errors | Team perception | Mapping, planning, control |
-| Mock state | `/fsw/mock/estimation/odometry` and `/fsw/mock/mapping/cones`: ground-truth pose and map, optionally noised | Team perception, state estimation and mapping | Planning and control |
+| Mock perception | `/fsdw/mock/perception/cones`: detections from ground truth with configurable range-dependent noise, misses, false positives and colour errors | Team perception | Mapping, planning, control |
+| Mock state | `/fsdw/mock/estimation/odometry` and `/fsdw/mock/mapping/cones`: ground-truth pose and map, optionally noised | Team perception, state estimation and mapping | Planning and control |
 
 Mock topics live in their own namespace, so they never collide with team topics; the team remaps its downstream module's input to them. Raw sensors keep publishing in mock modes, so recordings stay complete.
 
@@ -222,7 +222,7 @@ In CAN mode the team's stack talks to an emulated vehicle ECU exactly as it talk
 1. The simulator exposes vehicle state (wheel speeds, steering angle, AS state, EBS, RES, mission) and accepts actuation requests through an internal ECU interface.
 2. An **ECU emulator plugin** sits between that interface and a CAN bus. It encodes simulator state into the team's CAN frames and decodes the team's command frames into actuation requests.
 3. The bus is virtual CAN (`vcan`) for SIL, or a physical bus through a USB-CAN adapter (SocketCAN) for compute-in-the-loop.
-4. In CAN mode the stack does not use `/fsw/control/command`; the emulator still mirrors decoded commands onto `/fsw/ecu/*` so recordings stay comparable with ROS-mode runs.
+4. In CAN mode the stack does not use `/fsdw/control/command`; the emulator still mirrors decoded commands onto `/fsdw/ecu/*` so recordings stay comparable with ROS-mode runs.
 
 **What teams implement**
 
@@ -234,9 +234,9 @@ In CAN mode the team's stack talks to an emulated vehicle ECU exactly as it talk
 
 | Topic | Content |
 | --- | --- |
-| `/fsw/ecu/rx_command` | Commands decoded from the team's CAN frames |
-| `/fsw/ecu/state` | Emulated ECU state (AS state, EBS, faults) |
-| `/fsw/ecu/bus_stats` | Cycle times, missed frames, error frames |
+| `/fsdw/ecu/rx_command` | Commands decoded from the team's CAN frames |
+| `/fsdw/ecu/state` | Emulated ECU state (AS state, EBS, faults) |
+| `/fsdw/ecu/bus_stats` | Cycle times, missed frames, error frames |
 
 The emulator's fidelity is the team's responsibility: it represents their ECU only as well as their DBC and plugin do.
 
@@ -281,7 +281,7 @@ Every run picks one profile, so recordings do not exhaust the storage budget.
 
 ### Car-run ingest
 
-After a test day, `fsw upload` imports the MCAP files. It reads the stack version from the container labels and attaches the vehicle profile, then runs a pre-ingest audit before computing metrics:
+After a test day, `fsdw upload` imports the MCAP files. It reads the stack version from the container labels and attaches the vehicle profile, then runs a pre-ingest audit before computing metrics:
 
 - Timestamp monotonicity per topic and duplicate or out-of-order messages.
 - Inter-sensor clock skew against the IMU and GNSS time base.
@@ -315,9 +315,9 @@ The headless core is wrapped as a Gymnasium environment, so Stable-Baselines3 an
 
 ```python
 import gymnasium as gym
-import fsw
+import fsdw
 
-env = gym.make("fsw/Trackdrive-v0", obs="cone_map", track="random", seed=7)
+env = gym.make("fsdw/Trackdrive-v0", obs="cone_map", track="random", seed=7)
 obs, info = env.reset()
 obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 ```
@@ -425,41 +425,41 @@ Ground truth exists only for sim runs; car runs are scored on lap times, penalti
 
 Five contracts make the workbench a platform: the ROS 2 topics, the vehicle profile, the run metadata, the track and rules files, and the platform API. They are versioned together as the interface spec and frozen before most code is written.
 
-### ROS 2 topic naming schema (`fsw_msgs`, Jazzy and Humble)
+### ROS 2 topic naming schema (`fsdw_msgs`, Jazzy and Humble)
 
-Every workbench topic lives under `/fsw`, grouped by who publishes it. The real car uses the same names through launch-file remapping, so sim and car recordings line up topic for topic.
+Every workbench topic lives under `/fsdw`, grouped by who publishes it. The real car uses the same names through launch-file remapping, so sim and car recordings line up topic for topic.
 
 **Rules**
 
-- Pattern: `/fsw/<domain>/<component>/<stream>`, all lowercase snake\_case.
+- Pattern: `/fsdw/<domain>/<component>/<stream>`, all lowercase snake\_case.
 - Sensor topics use the sensor's name from the vehicle profile as the component, type first: `lidar_main`, `camera_front_left`, `imu_main`, `gnss_main`. The same name is the sensor's TF frame.
 - SI units, angles in radians, REP-103 axes (x forward, y left, z up).
 - Stamps = measurement time: sim time in synchronous mode, synced wall time in compute-in-the-loop. LiDAR points carry a per-point `t` offset for de-skewing.
 - QoS: sensors use SensorDataQoS (best effort); commands are reliable, depth 1; mission, state and static data are reliable and transient-local.
-- Standard `sensor_msgs`, `nav_msgs` and `geometry_msgs` where they fit; `fsw_msgs` only for FS-specific data. `fsw_msgs` is identical in both distros.
+- Standard `sensor_msgs`, `nav_msgs` and `geometry_msgs` where they fit; `fsdw_msgs` only for FS-specific data. `fsdw_msgs` is identical in both distros.
 
 **Topic map**
 
 | Domain | Topic | Type | From → to |
 | --- | --- | --- | --- |
-| Sensors | `/fsw/sensors/<lidar>/points` | `sensor_msgs/PointCloud2` | sim or driver → stack |
-| Sensors | `/fsw/sensors/<camera>/image_raw`, `.../camera_info` | `sensor_msgs/Image`, `CameraInfo` | sim or driver → stack |
-| Sensors | `/fsw/sensors/<imu>/data` | `sensor_msgs/Imu` | sim or driver → stack |
-| Sensors | `/fsw/sensors/<gnss>/fix`, `.../velocity`, `.../heading`, `.../status` | `NavSatFix`, `TwistWithCovarianceStamped`, `fsw_msgs/GnssHeading`, `fsw_msgs/GnssStatus` (RTK state) | sim or driver → stack |
-| Vehicle | `/fsw/vehicle/wheel_speeds`, `/fsw/vehicle/steering_angle` | `fsw_msgs/WheelSpeeds`, `fsw_msgs/SteeringAngle` | sim or VCU → stack |
-| Vehicle | `/fsw/vehicle/state` | `fsw_msgs/VehicleState` (AS state, EBS, RES, ASMS) | sim or VCU → stack |
-| Mission | `/fsw/mission/state` | `fsw_msgs/Mission` (discipline, go signal) | sim or VCU → stack |
-| Control | `/fsw/control/command` | `fsw_msgs/ControlCommand` (steering angle, drive torque or acceleration, brake) | stack → sim or VCU |
-| Control | `/fsw/as/status` | `fsw_msgs/AsStatus` (ready, finished, emergency request) | stack → sim or VCU |
-| Module outputs | `/fsw/perception/cones` | `fsw_msgs/ConeArray` (base\_link frame) | stack → recorder, evaluation |
-| Module outputs | `/fsw/estimation/odometry` | `nav_msgs/Odometry` | stack → recorder, evaluation |
-| Module outputs | `/fsw/mapping/cones` | `fsw_msgs/ConeArray` (map frame) | stack → recorder, evaluation |
-| Module outputs | `/fsw/planning/path`, `/fsw/planning/trajectory` | `nav_msgs/Path`, `fsw_msgs/Trajectory` (path + speed profile) | stack → recorder, evaluation |
-| Mock | `/fsw/mock/perception/cones`, `/fsw/mock/estimation/odometry`, `/fsw/mock/mapping/cones` | Same types as the module outputs | sim → stack, mock modes only |
-| Ground truth | `/fsw/ground_truth/odometry`, `/fsw/ground_truth/cones`, `/fsw/ground_truth/track/centerline` | `nav_msgs/Odometry`, `fsw_msgs/ConeArray`, `nav_msgs/Path` | sim → recorder only |
-| Ground truth | `/fsw/ground_truth/labels/<sensor>/...` | `fsw_msgs` label types | sim → recorder only |
-| Race control | `/fsw/race/state`, `/fsw/race/events`, `/fsw/race/laps` | `fsw_msgs` | sim → recorder, UI |
-| Sim control | `/fsw/sim/manual_command`, `/fsw/sim/status` | `fsw_msgs/ManualCommand`, `fsw_msgs/SimStatus` | UI, gamepad ↔ sim |
+| Sensors | `/fsdw/sensors/<lidar>/points` | `sensor_msgs/PointCloud2` | sim or driver → stack |
+| Sensors | `/fsdw/sensors/<camera>/image_raw`, `.../camera_info` | `sensor_msgs/Image`, `CameraInfo` | sim or driver → stack |
+| Sensors | `/fsdw/sensors/<imu>/data` | `sensor_msgs/Imu` | sim or driver → stack |
+| Sensors | `/fsdw/sensors/<gnss>/fix`, `.../velocity`, `.../heading`, `.../status` | `NavSatFix`, `TwistWithCovarianceStamped`, `fsdw_msgs/GnssHeading`, `fsdw_msgs/GnssStatus` (RTK state) | sim or driver → stack |
+| Vehicle | `/fsdw/vehicle/wheel_speeds`, `/fsdw/vehicle/steering_angle` | `fsdw_msgs/WheelSpeeds`, `fsdw_msgs/SteeringAngle` | sim or VCU → stack |
+| Vehicle | `/fsdw/vehicle/state` | `fsdw_msgs/VehicleState` (AS state, EBS, RES, ASMS) | sim or VCU → stack |
+| Mission | `/fsdw/mission/state` | `fsdw_msgs/Mission` (discipline, go signal) | sim or VCU → stack |
+| Control | `/fsdw/control/command` | `fsdw_msgs/ControlCommand` (steering angle, drive torque or acceleration, brake) | stack → sim or VCU |
+| Control | `/fsdw/as/status` | `fsdw_msgs/AsStatus` (ready, finished, emergency request) | stack → sim or VCU |
+| Module outputs | `/fsdw/perception/cones` | `fsdw_msgs/ConeArray` (base\_link frame) | stack → recorder, evaluation |
+| Module outputs | `/fsdw/estimation/odometry` | `nav_msgs/Odometry` | stack → recorder, evaluation |
+| Module outputs | `/fsdw/mapping/cones` | `fsdw_msgs/ConeArray` (map frame) | stack → recorder, evaluation |
+| Module outputs | `/fsdw/planning/path`, `/fsdw/planning/trajectory` | `nav_msgs/Path`, `fsdw_msgs/Trajectory` (path + speed profile) | stack → recorder, evaluation |
+| Mock | `/fsdw/mock/perception/cones`, `/fsdw/mock/estimation/odometry`, `/fsdw/mock/mapping/cones` | Same types as the module outputs | sim → stack, mock modes only |
+| Ground truth | `/fsdw/ground_truth/odometry`, `/fsdw/ground_truth/cones`, `/fsdw/ground_truth/track/centerline` | `nav_msgs/Odometry`, `fsdw_msgs/ConeArray`, `nav_msgs/Path` | sim → recorder only |
+| Ground truth | `/fsdw/ground_truth/labels/<sensor>/...` | `fsdw_msgs` label types | sim → recorder only |
+| Race control | `/fsdw/race/state`, `/fsdw/race/events`, `/fsdw/race/laps` | `fsdw_msgs` | sim → recorder, UI |
+| Sim control | `/fsdw/sim/manual_command`, `/fsdw/sim/status` | `fsdw_msgs/ManualCommand`, `fsdw_msgs/SimStatus` | UI, gamepad ↔ sim |
 | Global | `/clock`, `/tf`, `/tf_static` | standard | sim and stack |
 
 Module outputs are optional, but each one a team publishes unlocks that module's metrics on both sim and car runs.
@@ -468,10 +468,10 @@ Module outputs are optional, but each one a team publishes unlocks that module's
 
 | Service | Arguments |
 | --- | --- |
-| `/fsw/sim/set_drive_mode` | `manual` · `auto_follow` · `autonomous` |
-| `/fsw/sim/set_perception_mode` | `raw` · `mock_perception` · `mock_state` |
-| `/fsw/sim/set_target_speed` | Speed in m/s and lateral-acceleration cap for auto-follow |
-| `/fsw/sim/reset`, `/fsw/sim/pause`, `/fsw/sim/stop` | Optional track and seed for reset |
+| `/fsdw/sim/set_drive_mode` | `manual` · `auto_follow` · `autonomous` |
+| `/fsdw/sim/set_perception_mode` | `raw` · `mock_perception` · `mock_state` |
+| `/fsdw/sim/set_target_speed` | Speed in m/s and lateral-acceleration cap for auto-follow |
+| `/fsdw/sim/reset`, `/fsdw/sim/pause`, `/fsdw/sim/stop` | Optional track and seed for reset |
 
 **Frames**
 
@@ -479,7 +479,7 @@ Module outputs are optional, but each one a team publishes unlocks that module's
 - The simulator publishes `/tf_static` for sensors from the profile extrinsics. The team's estimator owns `map → odom → base_link`.
 - Ground truth uses its own `gt_base_link` frame, so the two TF trees never clash.
 
-During benchmark runs, the runner inspects the ROS graph and fails the run if the stack subscribes to `/fsw/ground_truth/*` or `/fsw/race/*`.
+During benchmark runs, the runner inspects the ROS graph and fails the run if the stack subscribes to `/fsdw/ground_truth/*` or `/fsdw/race/*`.
 
 ### Vehicle profile
 
@@ -555,17 +555,17 @@ recording_profile: debug_compressed
 | `GET /benchmarks/{suite}` | Scores per stack version and discipline |
 | `GET /datasets`, `GET /stack-versions` | Browse datasets and versions |
 
-The `fsw` CLI wraps the API: `fsw run`, `fsw bench`, `fsw dataset`, `fsw upload`, `fsw replay`.
+The `fsdw` CLI wraps the API: `fsdw run`, `fsdw bench`, `fsdw dataset`, `fsdw upload`, `fsdw replay`.
 
 ### Schema versioning
 
-The interface spec (`fsw_msgs`, topic map, vehicle profile, run metadata, track and rules formats) carries one semantic version.
+The interface spec (`fsdw_msgs`, topic map, vehicle profile, run metadata, track and rules formats) carries one semantic version.
 
 - **Patch** — documentation and fixes only.
 - **Minor** — new optional fields, topics or messages; existing stacks and recordings keep working.
 - **Major** — renamed or removed fields or topics, or changed meaning; ships with a migration script for recordings and vehicle profiles, at most once per season.
 - Every MCAP stores the spec version and embeds its message definitions, so old runs stay readable.
-- The Jazzy and Humble builds of `fsw_msgs` come from the same `.msg` sources and are tested in one CI matrix.
+- The Jazzy and Humble builds of `fsdw_msgs` come from the same `.msg` sources and are tested in one CI matrix.
 
 ## Compute targets and packaging
 
@@ -583,13 +583,13 @@ JetPack 7.2 on Orin or Thor is the reference target: Ubuntu 24.04, native Jazzy,
 | 2 | x86\_64 + NVIDIA GPU | Ubuntu 22.04 | Humble | Team-maintained |
 | — | Original Jetson Nano, TX2 | JetPack 4 | — | Out of scope |
 
-For Humble teams, the workbench still ships and tests its own simulator images and `fsw_msgs` for Humble, so a Humble run is Humble end to end.
+For Humble teams, the workbench still ships and tests its own simulator images and `fsdw_msgs` for Humble, so a Humble run is Humble end to end.
 
 ### Multi-arch images
 
 - One Dockerfile with `ARG BASE_IMAGE`; the default is a standard CUDA/TensorRT base with Jazzy.
 - `docker buildx` builds `linux/amd64` and `linux/arm64` natively (GitHub arm64 runners or a team Jetson as a self-hosted runner) and merges them under one tag.
-- The workbench ships base images (`fsw-base:jazzy-cuda13`), simulator images for both distros, and a reusable CI workflow.
+- The workbench ships base images (`fsdw-base:jazzy-cuda13`), simulator images for both distros, and a reusable CI workflow.
 
 ### Models and TensorRT engines
 
@@ -706,10 +706,10 @@ flowchart LR
 
 | Phase | Work packages | Exit gate |
 | --- | --- | --- |
-| 0 · Foundations | Interface spec v1 (`fsw_msgs`, topic map, vehicle profile, run metadata, track and rules formats) reviewed with 1–2 partner teams; repository, CI on amd64 and arm64, Jazzy and Humble base images; CARLA benchmark on the dev machine; multi-arch image smoke test on a real Orin with JetPack 7.2; contact PacSim, ForzaETH (R-CARLA), Atlas Racing and eufs maintainers | Spec v1 tagged; benchmark numbers recorded |
-| 1 · Headless core | Open-Car-Dynamics behind PacSim's `IVehicleModel`; orchestrator with step-synced and paced clocks and deadline logging; race control (missions, AS state machine, timing, penalties, FSG rules YAML first); IMU, wheel-speed and GNSS/INS models; body motion; mesh LiDAR ray-caster; manual and auto-follow driving; mock perception and mock state; recording profiles; `fsw` CLI and static HTML report; reference stack; CI benchmark | Reference stack completes trackdrive in CI with identical results on two machines |
+| 0 · Foundations | Interface spec v1 (`fsdw_msgs`, topic map, vehicle profile, run metadata, track and rules formats) reviewed with 1–2 partner teams; repository, CI on amd64 and arm64, Jazzy and Humble base images; CARLA benchmark on the dev machine; multi-arch image smoke test on a real Orin with JetPack 7.2; contact PacSim, ForzaETH (R-CARLA), Atlas Racing and eufs maintainers | Spec v1 tagged; benchmark numbers recorded |
+| 1 · Headless core | Open-Car-Dynamics behind PacSim's `IVehicleModel`; orchestrator with step-synced and paced clocks and deadline logging; race control (missions, AS state machine, timing, penalties, FSG rules YAML first); IMU, wheel-speed and GNSS/INS models; body motion; mesh LiDAR ray-caster; manual and auto-follow driving; mock perception and mock state; recording profiles; `fsdw` CLI and static HTML report; reference stack; CI benchmark | Reference stack completes trackdrive in CI with identical results on two machines |
 | 2 · Cameras and assets | FS car and cone models (Blender to UE5); test-area map and clutter set; CARLA camera bridge on the C++ client with post-processing and 6-DOF pose sync; mesh/CARLA scene consistency test; domain randomisation; dataset jobs with manifests and FSOCO-compatible export; fault injection | Labelled camera + LiDAR dataset exported; reference stack drives on rendered sensors |
-| 3 · Car runs and platform | `fsw upload` with pre-ingest audit; Postgres, object store and web UI with embedded Rerun viewer; twin tracks from layouts or team SLAM maps; log replay; open-loop dynamics check; SysID manoeuvre checklist and fitting script | First sim-vs-real report from a real test day |
+| 3 · Car runs and platform | `fsdw upload` with pre-ingest audit; Postgres, object store and web UI with embedded Rerun viewer; twin tracks from layouts or team SLAM maps; log replay; open-loop dynamics check; SysID manoeuvre checklist and fitting script | First sim-vs-real report from a real test day |
 | 4 · Gymnasium environment | pybind11 bindings to dynamics and race control; vectorised Gymnasium env without ROS 2; reward terms; policy packaging; MLflow link | A trained policy is benchmarked like any stack |
 | 5 · Jetson and CAN | Real-time clock mode with PTP or chrony; network presets with DDS configs and compressed camera transport; ECU emulator framework (plugin API, DBC codec, bus timing, vcan and USB-CAN, reference ECU with sample DBC, CAN-log replay test); latency profiles for SIL | A Jetson runs the reference stack over Ethernet and CAN in real time, with timing scores recorded |
 | 6 · Community benchmark | Public and hidden track suites; leaderboard; sandboxed container runs with quotas | Started only once at least two external teams use and help maintain the workbench |
@@ -718,7 +718,7 @@ flowchart LR
 
 - [ ] Run the CARLA tick benchmark on the dev machine and record the numbers (deferred until RAM/disk upgrade).
 - [ ] Upgrade the dev machine to 32 GB RAM.
-- [x] Draft `fsw_msgs` v1 and the vehicle profile schema.
+- [x] Draft `fsdw_msgs` v1 and the vehicle profile schema.
 - [ ] Contact one or two partner FS teams to co-review the spec.
 - [x] Create the repository skeleton with CI and base images.
 
@@ -730,7 +730,7 @@ The biggest risks are rendering performance, proving realism, and keeping mainta
 | --- | --- | --- |
 | CARLA UE5 rendering is slow (0.10 peaked around 24–25 FPS) | Real-time compute-in-the-loop cannot keep up; long benchmark runs | Benchmark CARLA 1.0 early; LiDAR runs in the headless ray-caster, so CARLA renders cameras only; per-sensor `sensor_tick`; headless core for most work; mock perception in real-time mode |
 | "Realistic" is unproven without real data | Teams distrust results | Validation dataset from a real FS car: skidpad and step-steer logs, LiDAR scans of cones, static GNSS log; publish the comparison |
-| Two distros double the ROS-facing build and test matrix | More CI and maintenance; drift between distro builds | Only the simulator images and fsw\_msgs are built for both, from one source and one CI matrix; Humble team images are team-maintained |
+| Two distros double the ROS-facing build and test matrix | More CI and maintenance; drift between distro builds | Only the simulator images and fsdw\_msgs are built for both, from one source and one CI matrix; Humble team images are team-maintained |
 | Maintainers graduate (what stalled FSDS) | Project stalls | Maintainers from several teams; release process; collaborate with PacSim, Atlas Racing (HydrakonSim) and eufs |
 | Licences | Redistribution blocked | Confirmed permissive: PacSim MIT, Open-Car-Dynamics Apache-2.0, Rerun MIT/Apache-2.0, CARLA code MIT and assets CC-BY; TTC tyre data never shipped |
 | CARLA rendering is not bit-exact | Runs not perfectly reproducible | Seeded noise and full configs recorded; determinism promised for the headless core only |

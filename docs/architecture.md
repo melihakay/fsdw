@@ -1,6 +1,6 @@
-# FS Workbench — System Architecture & Diagrams
+# FSD Workbench — System Architecture & Diagrams
 
-This document provides visual system architecture diagrams (in Mermaid) illustrating how **FS Workbench** connects its headless C++20 simulation core, ROS 2 `/fsw` interface, MCAP + Rerun visualization pipeline, Sim-vs-Real comparison engine, RL environment, and self-hosted platform services.
+This document provides visual system architecture diagrams (in Mermaid) illustrating how **FSD Workbench** connects its headless C++20 simulation core, ROS 2 `/fsdw` interface, MCAP + Rerun visualization pipeline, Sim-vs-Real comparison engine, RL environment, and self-hosted platform services.
 
 For rationale behind these choices, see the [Architecture Decision Records](adr/README.md). For full narrative specifications, see [System Design](system-design.md).
 
@@ -8,12 +8,12 @@ For rationale behind these choices, see the [Architecture Decision Records](adr/
 
 ## 1. High-Level System Architecture (Four Layers)
 
-FS Workbench separates the platform, the simulation core, the canonical ROS 2 `/fsw` interface, and the team autonomy stack so that the exact same stack image runs in simulation, compute-in-the-loop, or on the real vehicle.
+FSD Workbench separates the platform, the simulation core, the canonical ROS 2 `/fsdw` interface, and the team autonomy stack so that the exact same stack image runs in simulation, compute-in-the-loop, or on the real vehicle.
 
 ```mermaid
 flowchart TB
     subgraph Platform["Layer 1: Platform & Developer Interface"]
-        CLI["fsw CLI (run / bench / eval / upload / track / simreal / rl / ui)"]
+        CLI["fsdw CLI (run / bench / eval / upload / track / simreal / rl / ui)"]
         WebUI["Web UI (:8080) & API"]
         RerunWeb["Self-Hosted Rerun WASM Viewer (:9090) & gRPC Proxy (:9876)"]
         Worker["Background Job Worker"]
@@ -21,7 +21,7 @@ flowchart TB
         S3[("SeaweedFS S3 / Local ./runs (MCAP & Artifacts)")]
     end
 
-    subgraph SimCore["Layer 2: Headless C++20 Simulation Core (fsw_core)"]
+    subgraph SimCore["Layer 2: Headless C++20 Simulation Core (fsdw_core)"]
         Orch["Orchestrator (Step-Synced / Paced Clock & Delay Buffer)"]
         Dyn["IVehicleModel (Open-Car-Dynamics RWD+LSD / single-track-mf)"]
         Race["Race Control (FSG / FS-AI Rules, Timing, AS State Machine)"]
@@ -31,16 +31,16 @@ flowchart TB
         Carla["Optional: CARLA UE5 Camera Bridge (Physics Off, Deferred)"]
     end
 
-    subgraph Interface["Layer 3: Canonical Interface (fsw_msgs — Jazzy / Humble)"]
-        Topics["/fsw/* Topics (Sensors, Vehicle State, Perception, Planning, Control, Ground Truth)"]
+    subgraph Interface["Layer 3: Canonical Interface (fsdw_msgs — Jazzy / Humble)"]
+        Topics["/fsdw/* Topics (Sensors, Vehicle State, Perception, Planning, Control, Ground Truth)"]
         MCAP["Canonical MCAP Archive (Official mcap + zstd Chunks)"]
     end
 
     subgraph Consumers["Layer 4: Autonomy Stack & Real Vehicle"]
         RefStack["Reference Stack (Raw LiDAR Clustering + EKF + Pure Pursuit)"]
         TeamStack["Team Autonomy Stack Container (SIL / Compute-in-the-Loop)"]
-        RLPolicy["Trained RL Policy (FswGymEnv / PPO Packaged Controller)"]
-        RealCar["Real Formula Student Vehicle (Remapped to /fsw/*)"]
+        RLPolicy["Trained RL Policy (FsdwGymEnv / PPO Packaged Controller)"]
+        RealCar["Real Formula Student Vehicle (Remapped to /fsdw/*)"]
     end
 
     CLI --> Orch
@@ -59,14 +59,14 @@ flowchart TB
     Orch --> Faults
     Orch -. "Optional 6-DOF pose" .-> Carla
 
-    SimCore -->|"fsw_sim_node / headless runner"| Topics
+    SimCore -->|"fsdw_sim_node / headless runner"| Topics
     SimCore -. "Live gRPC (--live-rerun)" .-> RerunWeb
     Topics <--> RefStack
     Topics <--> TeamStack
     Topics <--> RLPolicy
 
     Topics --> MCAP
-    RealCar -->|"fsw upload (Pre-Ingest Audit)"| MCAP
+    RealCar -->|"fsdw upload (Pre-Ingest Audit)"| MCAP
     MCAP --> S3
 ```
 
@@ -129,14 +129,14 @@ stateDiagram-v2
 
 ## 4. Recording, Click-to-Load Lazy Visualization & Live Streaming Pipeline
 
-`run.mcap` (official zstd-compressed MCAP) remains the single canonical source of truth. On `/runs/{id}/view`, the embedded Rerun viewer stays unloaded until the user clicks **Load Visualization**, avoiding automatic WASM/conversion work when only inspecting metrics. Once loaded, `default_fsw_blueprint()` provides switchable **3D Vehicle (Follow)** (`origin="/world/vehicle"`) and **3D World (Fixed)** (`origin="/world"`) camera tabs alongside speed, lateral, wheel-speed, and race-event panels.
+`run.mcap` (official zstd-compressed MCAP) remains the single canonical source of truth. On `/runs/{id}/view`, the embedded Rerun viewer stays unloaded until the user clicks **Load Visualization**, avoiding automatic WASM/conversion work when only inspecting metrics. Once loaded, `default_fsdw_blueprint()` provides switchable **3D Vehicle (Follow)** (`origin="/world/vehicle"`) and **3D World (Fixed)** (`origin="/world"`) camera tabs alongside speed, lateral, wheel-speed, and race-event panels.
 
 ```mermaid
 flowchart LR
     subgraph Sources["Run Producers"]
-        Headless["Headless Runner (fsw run / fsw bench)"]
-        ROS2["ROS 2 Bridge (fsw_sim_node + stack)"]
-        Car["Real Vehicle (fsw upload + audit)"]
+        Headless["Headless Runner (fsdw run / fsdw bench)"]
+        ROS2["ROS 2 Bridge (fsdw_sim_node + stack)"]
+        Car["Real Vehicle (fsdw upload + audit)"]
     end
 
     subgraph Storage["Run Directory / Object Store"]
@@ -147,7 +147,7 @@ flowchart LR
     end
 
     subgraph Services["Visualization & Analysis"]
-        Web["fsw.web (:8080) — /runs/{id}/view (Click-to-Load)"]
+        Web["fsdw.web (:8080) — /runs/{id}/view (Click-to-Load)"]
         Logger["RerunRunLogger (3D Vehicle Follow + World Fixed Tabs, LiDAR, TP/FP/FN, Path, Wheels)"]
         RerunHTTP["Rerun WASM Web Viewer (:9090)"]
         RerunGRPC["Rerun gRPC Proxy (:9876)"]
@@ -185,11 +185,11 @@ Real vehicle recordings are audited, matched to a digital twin track (from a kno
 
 ```mermaid
 flowchart LR
-    CarBag["Real Vehicle MCAP"] --> Audit["Pre-Ingest Audit (fsw upload)"]
+    CarBag["Real Vehicle MCAP"] --> Audit["Pre-Ingest Audit (fsdw upload)"]
     Audit --> TwinBuild{"Twin Track Source"}
 
     TwinBuild -->|"Known layout"| Layout["Track Layout YAML"]
-    TwinBuild -->|"Unknown layout"| SLAM["Extract /fsw/mapping/cones (Flag circularity warning)"]
+    TwinBuild -->|"Unknown layout"| SLAM["Extract /fsdw/mapping/cones (Flag circularity warning)"]
 
     Layout --> TwinTrack["twin_track.yaml"]
     SLAM --> TwinTrack
@@ -210,17 +210,17 @@ flowchart LR
 
 ## 6. In-Process RL Training & Benchmark Parity Loop
 
-Reinforcement learning bypasses ROS 2 IPC via direct `pybind11` bindings into `_fsw_core`, then evaluates trained policies through the exact same `fsw bench` harness used for classical stacks.
+Reinforcement learning bypasses ROS 2 IPC via direct `pybind11` bindings into `_fsdw_core`, then evaluates trained policies through the exact same `fsdw bench` harness used for classical stacks.
 
 ```mermaid
 flowchart LR
-    TrackGen["Procedural FSG Track Generator (trackgen.py)"] --> Env["FswGymEnv (In-Process C++20 _fsw_core, 52-dim cone_map)"]
+    TrackGen["Procedural FSG Track Generator (trackgen.py)"] --> Env["FsdwGymEnv (In-Process C++20 _fsdw_core, 52-dim cone_map)"]
     Env --> Feat["31-dim Permutation-Invariant Cone Corridor Features"]
     Feat -->|"DAgger Recovery Warm-Start + PPO"| PPO["Stable-Baselines3 PPO (CPU PyTorch [64,64] MLP)"]
     PPO --> Model["Portable Policy (.zip + Zero-PyTorch .npz + .json)"]
-    Model --> Wrapper["make_policy_controller (fsw run / fsw rl bench)"]
+    Model --> Wrapper["make_policy_controller (fsdw run / fsdw rl bench)"]
     Wrapper --> Bench["Standard Benchmark Suite (Acceleration, Skidpad, Trackdrive)"]
-    Bench --> CompareView["Web UI /compare (fsw-rl-ppo vs fsw-auto-follow)"]
+    Bench --> CompareView["Web UI /compare (fsdw-rl-ppo vs fsdw-auto-follow)"]
 ```
 
 ---
@@ -231,16 +231,16 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    User["Team Browser / Tablet / CLI"] -->|":8080 HTTP"| Web["web container (fsw.web, mem: 2g)"]
+    User["Team Browser / Tablet / CLI"] -->|":8080 HTTP"| Web["web container (fsdw.web, mem: 2g)"]
     User -->|":9090 WASM UI"| Web
     User -->|":9876 gRPC"| Web
 
     Web -->|"SQL (psycopg)"| DB[("db container: Postgres 16 (mem: 512m)")]
     Web -->|"S3 API (boto3)"| S3[("objectstore container: SeaweedFS S3 (mem: 512m)")]
 
-    Worker["worker container (fsw platform worker, mem: 2g)"] -->|"FOR UPDATE SKIP LOCKED"| DB
+    Worker["worker container (fsdw platform worker, mem: 2g)"] -->|"FOR UPDATE SKIP LOCKED"| DB
     Worker -->|"Upload run.mcap / artifacts"| S3
-    Worker -->|"Execute fsw run / bench / simreal"| Sim["Headless fsw_core"]
+    Worker -->|"Execute fsdw run / bench / simreal"| Sim["Headless fsdw_core"]
 ```
 
 ### Core Platform Entities

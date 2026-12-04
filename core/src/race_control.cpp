@@ -1,10 +1,10 @@
-#include "fsw_core/race_control.hpp"
+#include "fsdw_core/race_control.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-namespace fsw {
+namespace fsdw {
 
 namespace {
 
@@ -477,4 +477,4 @@ std::vector<LapResult> RaceControl::drain_laps() {
   return out;
 }
 
-}  // namespace fsw
+}  // namespace fsdw

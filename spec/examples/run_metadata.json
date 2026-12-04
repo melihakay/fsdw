@@ -12,14 +12,14 @@
   "recording": "ci_minimal",
   "camera_transport": "none",
   "stack": {
-    "name": "fsw-reference-stack",
+    "name": "fsdw-reference-stack",
     "git_sha": "943b59d",
     "image_digest": {
       "amd64": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     }
   },
   "vehicle_profile": {
-    "id": "reference/fsw-car-2026",
+    "id": "reference/fsdw-car-2026",
     "version": 1
   },
   "scenario": {

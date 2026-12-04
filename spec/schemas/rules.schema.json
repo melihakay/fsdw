@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fsw.dev/schemas/v0.1.0/rules.schema.json",
-  "title": "FS Workbench Competition Rules",
+  "$id": "https://fsdw.dev/schemas/v0.1.0/rules.schema.json",
+  "title": "FSD Workbench Competition Rules",
   "description": "Competition-specific cone geometry, AS state timing, penalties, timeouts, stop-after-finish criteria, EBS/inspection gates, and discipline scoring formulas.",
   "type": "object",
   "required": [

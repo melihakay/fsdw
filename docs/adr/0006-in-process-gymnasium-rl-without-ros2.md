@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-03
-- **Related**: [cli/fsw/gym_env.py](../../cli/fsw/gym_env.py), [core/src/bindings.cpp](../../core/src/bindings.cpp), [docker/Dockerfile.jazzy-dev](../../docker/Dockerfile.jazzy-dev)
+- **Related**: [cli/fsdw/gym_env.py](../../cli/fsdw/gym_env.py), [core/src/bindings.cpp](../../core/src/bindings.cpp), [docker/Dockerfile.jazzy-dev](../../docker/Dockerfile.jazzy-dev)
 
 ## Context
 
@@ -11,17 +11,17 @@ Training reinforcement learning policies over ROS 2 topics introduces IPC serial
 ## Decision
 
 1. **In-process C++20 Gymnasium environments**:
-   - Bind `_fsw_core` directly to Python via `pybind11` and expose standard Gymnasium environments (`fsw/Trackdrive-v0`, `fsw/Skidpad-v0`, `fsw/Acceleration-v0`) plus a vectorized wrapper (`FswVecEnv`) with **zero ROS 2 overhead**.
+   - Bind `_fsdw_core` directly to Python via `pybind11` and expose standard Gymnasium environments (`fsdw/Trackdrive-v0`, `fsdw/Skidpad-v0`, `fsdw/Acceleration-v0`) plus a vectorized wrapper (`FsdwVecEnv`) with **zero ROS 2 overhead**.
    - Support procedural track randomization (`track="random"`) to prevent overfitting to a single circuit.
 2. **Lightweight CPU-friendly training image**:
-   - Install CPU-only PyTorch + `gymnasium` + `stable-baselines3` in `fsw-jazzy-dev` so MLP PPO policies train rapidly on CPU without bloating the Docker image with multi-GB CUDA toolkits.
+   - Install CPU-only PyTorch + `gymnasium` + `stable-baselines3` in `fsdw-jazzy-dev` so MLP PPO policies train rapidly on CPU without bloating the Docker image with multi-GB CUDA toolkits.
 3. **Stack-parity benchmarking**:
-   - Package trained policies behind the same controller/stack interface used by `fsw run` and `fsw bench` (and ROS 2 wrapper), so RL policies produce standard MCAP runs, `metrics.json`, and side-by-side entries in version comparison views alongside classical stacks.
+   - Package trained policies behind the same controller/stack interface used by `fsdw run` and `fsdw bench` (and ROS 2 wrapper), so RL policies produce standard MCAP runs, `metrics.json`, and side-by-side entries in version comparison views alongside classical stacks.
 
 ## Alternatives Considered
 
 - **ROS 2-in-the-loop RL**: Too slow for millions of steps and harder to parallelize deterministically.
-- **Separate simplified Python physics for RL**: Creates a massive sim-to-sim gap between RL training and FS Workbench benchmarking.
+- **Separate simplified Python physics for RL**: Creates a massive sim-to-sim gap between RL training and FSD Workbench benchmarking.
 - **CUDA PyTorch inside base dev image**: Adds several gigabytes of image size unnecessarily for compact MLP policies where C++ env stepping and CPU inference are already fast.
 
 ## Consequences

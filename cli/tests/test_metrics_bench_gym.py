@@ -1,4 +1,4 @@
-"""Unit and integration tests for metrics, MCAP reader, fsw bench, and Gymnasium env."""
+"""Unit and integration tests for metrics, MCAP reader, fsdw bench, and Gymnasium env."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import math
 import time
 from pathlib import Path
 
-from fsw.bench import run_benchmark_suite
-from fsw.gym_env import FswGymEnv, FswVecEnv
-from fsw.metrics import (
+from fsdw.bench import run_benchmark_suite
+from fsdw.gym_env import FsdwGymEnv, FsdwVecEnv
+from fsdw.metrics import (
     compute_trajectory_metrics,
     evaluate_cone_frame,
     evaluate_mcap_run,
@@ -17,7 +17,7 @@ from fsw.metrics import (
     summarize_perception,
     summarize_trackdrive_laps,
 )
-from fsw.runner import REPO_ROOT
+from fsdw.runner import REPO_ROOT
 
 
 def test_hungarian_and_cone_matching_color_errors() -> None:
@@ -86,8 +86,8 @@ def test_trackdrive_exploration_vs_racing_lap_split() -> None:
 
 def test_gym_env_determinism_and_throughput() -> None:
     for obs_mode in ("state", "cone_map", "mock_perception"):
-        e1 = FswGymEnv(discipline="trackdrive", obs=obs_mode, track="random", seed=17, max_steps=100)
-        e2 = FswGymEnv(discipline="trackdrive", obs=obs_mode, track="random", seed=17, max_steps=100)
+        e1 = FsdwGymEnv(discipline="trackdrive", obs=obs_mode, track="random", seed=17, max_steps=100)
+        e2 = FsdwGymEnv(discipline="trackdrive", obs=obs_mode, track="random", seed=17, max_steps=100)
         o1, inf1 = e1.reset(seed=17)
         o2, inf2 = e2.reset(seed=17)
         assert inf1["track"] == inf2["track"]
@@ -100,7 +100,7 @@ def test_gym_env_determinism_and_throughput() -> None:
             assert r1 == r2 and te1 == te2 and tr1 == tr2
 
     # Vectorized throughput check (4 parallel C++20 orchestrators)
-    vec = FswVecEnv(num_envs=4, discipline="trackdrive", obs="cone_map", track="default", seed=7)
+    vec = FsdwVecEnv(num_envs=4, discipline="trackdrive", obs="cone_map", track="default", seed=7)
     vec.reset(seed=7)
     t0 = time.perf_counter()
     n_iters = 250  # 1,000 env steps = 50,000 1 kHz dynamics substeps
@@ -110,7 +110,7 @@ def test_gym_env_determinism_and_throughput() -> None:
     elapsed = time.perf_counter() - t0
     steps_per_s = (n_iters * 4) / max(1e-6, elapsed)
     assert steps_per_s > 500.0, f"Expected fast C++20 RL throughput, got {steps_per_s:.1f} steps/s"
-    print(f"FswVecEnv throughput: {steps_per_s:.0f} env steps/s ({steps_per_s * 50:.0f} dynamics substeps/s)")
+    print(f"FsdwVecEnv throughput: {steps_per_s:.0f} env steps/s ({steps_per_s * 50:.0f} dynamics substeps/s)")
 
 
 def test_bench_suite_and_mcap_eval(tmp_path: Path) -> None:

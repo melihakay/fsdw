@@ -1,8 +1,8 @@
-#include "fsw_core/sensors.hpp"
+#include "fsdw_core/sensors.hpp"
 
 #include <cmath>
 
-namespace fsw {
+namespace fsdw {
 
 namespace {
 constexpr double kGravity = 9.80665;
@@ -111,4 +111,4 @@ std::vector<DetectedCone> SensorSuite::sample_mock_cones(
   return out;
 }
 
-}  // namespace fsw
+}  // namespace fsdw

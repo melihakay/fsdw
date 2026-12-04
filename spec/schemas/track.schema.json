@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fsw.dev/schemas/v0.1.0/track.schema.json",
-  "title": "FS Workbench Track Definition",
+  "$id": "https://fsdw.dev/schemas/v0.1.0/track.schema.json",
+  "title": "FSD Workbench Track Definition",
   "description": "Canonical track layout used simultaneously by the headless LiDAR mesh builder, race control, and CARLA scene builder.",
   "type": "object",
   "required": [

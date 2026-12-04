@@ -1,4 +1,4 @@
-"""Tests for Phase 3 Sim-vs-Real comparison pipeline (`cli/fsw/simreal.py`)."""
+"""Tests for Phase 3 Sim-vs-Real comparison pipeline (`cli/fsdw/simreal.py`)."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import json
 import math
 from pathlib import Path
 
-from fsw.cli import main as fsw_main
-from fsw.mcap_reader import McapReader
-from fsw.runner import REPO_ROOT
-from fsw.simreal import (
+from fsdw.cli import main as fsdw_main
+from fsdw.mcap_reader import McapReader
+from fsdw.runner import REPO_ROOT
+from fsdw.simreal import (
     ks_statistic,
     make_synthetic_vehicle_run,
     run_sim_vs_real,
@@ -81,7 +81,7 @@ def test_layout_and_slam_twin_end_to_end(tmp_path: Path) -> None:
     assert (tmp_path / "layout_twin.yaml").exists()
     assert len(layout_dict["cones"]) >= 4
 
-    # 2. Build synthetic vehicle run (no /fsw/ground_truth/*, includes /fsw/mapping/cones)
+    # 2. Build synthetic vehicle run (no /fsdw/ground_truth/*, includes /fsdw/mapping/cones)
     veh_dir = make_synthetic_vehicle_run(
         track_path=track_path,
         output_dir=tmp_path / "veh_root",
@@ -95,9 +95,9 @@ def test_layout_and_slam_twin_end_to_end(tmp_path: Path) -> None:
     meta = json.loads((veh_dir / "run_metadata.json").read_text(encoding="utf-8"))
     assert meta["source"] == "vehicle"
     topics = {ch["topic"] for ch in McapReader(veh_dir / "run.mcap").channels.values()}
-    assert "/fsw/estimation/odometry" in topics
-    assert "/fsw/mapping/cones" in topics
-    assert "/fsw/ground_truth/odometry" not in topics
+    assert "/fsdw/estimation/odometry" in topics
+    assert "/fsdw/mapping/cones" in topics
+    assert "/fsdw/ground_truth/odometry" not in topics
 
     # 3. Run Sim-vs-Real using known layout
     out_layout = tmp_path / "cmp_layout"
@@ -141,7 +141,7 @@ def test_layout_and_slam_twin_end_to_end(tmp_path: Path) -> None:
 
 def test_cli_simreal_demo(tmp_path: Path) -> None:
     out_dir = tmp_path / "cli_demo"
-    rc = fsw_main(
+    rc = fsdw_main(
         [
             "simreal",
             "demo",
@@ -164,10 +164,10 @@ def test_cli_simreal_demo(tmp_path: Path) -> None:
 def test_ocd_four_wheel_speeds_balanced_and_vehicle_rrd_moves(tmp_path: Path) -> None:
     """Regression: OCD 4WD wheel speeds must stay physically balanced (no rear wheelspin
     explosion squashing front wheel traces), and Rerun .rrd export must animate vehicle runs
-    that only have /fsw/estimation/odometry (no ground_truth/odometry)."""
+    that only have /fsdw/estimation/odometry (no ground_truth/odometry)."""
     import pytest
 
-    from fsw.runner import run_simulation
+    from fsdw.runner import run_simulation
 
     track_path = REPO_ROOT / "spec/examples/track_acceleration.yaml"
     sim_res = run_simulation(
@@ -181,8 +181,8 @@ def test_ocd_four_wheel_speeds_balanced_and_vehicle_rrd_moves(tmp_path: Path) ->
         dynamics_backend="open-car-dynamics",
     )
     by_topic = McapReader(Path(sim_res["mcap"])).read_by_topic()
-    wheels = [m for _, m in by_topic["/fsw/vehicle/wheel_speeds"]]
-    odom = [m for _, m in by_topic["/fsw/ground_truth/odometry"]]
+    wheels = [m for _, m in by_topic["/fsdw/vehicle/wheel_speeds"]]
+    odom = [m for _, m in by_topic["/fsdw/ground_truth/odometry"]]
     assert len(wheels) > 40
 
     # Check mid-run samples where car is moving > 5 m/s:
@@ -210,7 +210,7 @@ def test_ocd_four_wheel_speeds_balanced_and_vehicle_rrd_moves(tmp_path: Path) ->
 
     # Verify vehicle run RRD export includes /world/vehicle transform & speed_mps
     pytest.importorskip("rerun")
-    from fsw.rerun_viewer import export_run_to_rrd
+    from fsdw.rerun_viewer import export_run_to_rrd
 
     veh_dir = make_synthetic_vehicle_run(
         track_path=track_path,

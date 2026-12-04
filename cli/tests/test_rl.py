@@ -9,8 +9,8 @@ import pytest
 
 np = pytest.importorskip("numpy")
 
-from fsw.rl import FEATURE_DIM, NumpyMlpPolicy, extract_cone_features, make_policy_controller  # noqa: E402
-from fsw.runner import REPO_ROOT, run_simulation  # noqa: E402
+from fsdw.rl import FEATURE_DIM, NumpyMlpPolicy, extract_cone_features, make_policy_controller  # noqa: E402
+from fsdw.runner import REPO_ROOT, run_simulation  # noqa: E402
 
 
 def test_cone_feature_extractor_shape_and_bounds() -> None:
@@ -43,7 +43,7 @@ def test_ppo_smoke_train_export_and_controller_parity(tmp_path: Path) -> None:
     pytest.importorskip("stable_baselines3")
     pytest.importorskip("torch")
 
-    from fsw.rl import eval_policy, train_ppo_policy
+    from fsdw.rl import eval_policy, train_ppo_policy
 
     model_zip = tmp_path / "smoke_ppo.zip"
     res = train_ppo_policy(
@@ -88,10 +88,10 @@ def test_ppo_smoke_train_export_and_controller_parity(tmp_path: Path) -> None:
         max_sim_time_s=12.0,
         run_id="r-rl-smoke-accel",
         dynamics_backend="single-track-mf",
-        stack_name="fsw-rl-ppo",
+        stack_name="fsdw-rl-ppo",
         controller=make_policy_controller(Path(res["model_npz"])),
     )
-    assert sim_res["metadata_obj"]["stack"]["name"] == "fsw-rl-ppo"
+    assert sim_res["metadata_obj"]["stack"]["name"] == "fsdw-rl-ppo"
     assert sim_res["metadata_obj"]["drive_mode"] == "autonomous"
     assert sim_res["summary"]["status"] == "FINISHED"
     assert sim_res["summary"]["cones_hit"] == 0

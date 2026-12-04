@@ -1,10 +1,10 @@
-#include "fsw_core/auto_follow.hpp"
+#include "fsdw_core/auto_follow.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-namespace fsw {
+namespace fsdw {
 
 namespace {
 double clamp(double v, double lo, double hi) {
@@ -183,4 +183,4 @@ ControlCommand AutoFollowController::compute(
   return cmd;
 }
 
-}  // namespace fsw
+}  // namespace fsdw

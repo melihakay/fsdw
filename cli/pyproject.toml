@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fsw-cli"
+name = "fsdw-cli"
 version = "0.1.0"
-description = "FS Workbench CLI, MCAP evaluation metrics, benchmark runner, and Gymnasium environments."
+description = "FSD Workbench CLI, MCAP evaluation metrics, benchmark runner, and Gymnasium environments."
 requires-python = ">=3.10"
 dependencies = [
     "jsonschema>=4.18",
@@ -27,8 +27,8 @@ dev = [
 ]
 
 [project.scripts]
-fsw = "fsw.cli:main"
+fsdw = "fsdw.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["fsw*"]
+include = ["fsdw*"]
