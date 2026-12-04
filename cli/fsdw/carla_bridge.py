@@ -1,0 +1,465 @@
+"""Phase 2 CARLA 1.0 (UE 5.8) lockstep sensor renderer bridge (`fsdw carla`).
+
+Architecture (ADR-0002 & ADR-0008):
+  - ``_fsdw_core`` owns ALL vehicle dynamics (1 kHz OCD RWD+LSD), race control,
+    timing, and canonical MCAP recording.
+  - CARLA 1.0 runs with **physics disabled** on the ego actor and spawned FS cones,
+    strictly as a synchronous, lockstep 3D sensor renderer (dual stereo RGB cameras,
+    configurable resolution/FOV/weather/quality).
+  - Coordinate convention: FSDW uses ROS right-handed ENU (+X fwd, +Y left, +Z up,
+    CCW +yaw rad). CARLA/Unreal uses left-handed (+X fwd, +Y right, +Z up, CW +yaw deg).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import queue
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_track, load_vehicle_profile
+
+DEFAULT_CONE_BLUEPRINTS: dict[str, str] = {
+    "blue": "static.prop.trafficcone01",
+    "yellow": "static.prop.trafficcone02",
+    "orange_small": "static.prop.constructioncone",
+    "orange_large": "static.prop.constructioncone",
+    "unknown": "static.prop.constructioncone",
+}
+
+
+@dataclass(frozen=True)
+class CarlaPose:
+    """Left-handed Unreal/CARLA pose (meters and degrees)."""
+
+    x: float
+    y: float
+    z: float
+    roll_deg: float = 0.0
+    pitch_deg: float = 0.0
+    yaw_deg: float = 0.0
+
+
+@dataclass(frozen=True)
+class CameraSpec:
+    name: str
+    width: int = 1280
+    height: int = 720
+    fov_deg: float = 90.0
+    x: float = 0.90
+    y: float = 0.0
+    z: float = 1.05
+    pitch_deg: float = -6.0
+    yaw_deg: float = 0.0
+    roll_deg: float = 0.0
+
+
+def default_stereo_rig(width: int = 1280, height: int = 720, baseline_m: float = 0.24, fov_deg: float = 90.0) -> list[CameraSpec]:
+    """Return an unobstructed roof/roll-hoop mounted stereo RGB camera pair (left + right)."""
+    half_b = 0.5 * float(baseline_m)
+    # In CARLA local vehicle coordinates, +Y is right and -Y is left; z=1.65 clears roof/hood cleanly
+    return [
+        CameraSpec(name="cam_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.65, pitch_deg=-8.0),
+        CameraSpec(name="cam_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.65, pitch_deg=-8.0),
+    ]
+
+
+@dataclass
+class CarlaBridgeConfig:
+    host: str = "127.0.0.1"
+    port: int = 2000
+    timeout_s: float = 90.0
+    map_name: str = "EmptyMap"
+    weather: str = "ClearNoon"
+    vehicle_blueprint: str = "vehicle.mini.cooper"
+    fixed_delta_seconds: float = 0.05
+    origin_x: float = 0.0
+    origin_y: float = 0.0
+    origin_z: float = 0.5
+    origin_yaw_deg: float = 0.0
+    spawn_cones: bool = True
+    cameras: list[CameraSpec] = field(default_factory=lambda: default_stereo_rig(1280, 720))
+
+
+def fsdw_to_carla_pose(
+    x: float,
+    y: float,
+    z: float = 0.0,
+    roll_rad: float = 0.0,
+    pitch_rad: float = 0.0,
+    yaw_rad: float = 0.0,
+    *,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+    origin_z: float = 0.0,
+    origin_yaw_deg: float = 0.0,
+) -> CarlaPose:
+    """Convert right-handed ENU FSDW pose into left-handed Unreal/CARLA coordinates."""
+    # Rotate (x, -y) by origin_yaw_deg in CARLA's left-handed frame
+    rad = math.radians(origin_yaw_deg)
+    ca = math.cos(rad)
+    sa = math.sin(rad)
+    lx = float(x)
+    ly = -float(y)
+    cx = origin_x + lx * ca - ly * sa
+    cy = origin_y + lx * sa + ly * ca
+    cz = origin_z + float(z)
+    return CarlaPose(
+        x=cx,
+        y=cy,
+        z=cz,
+        roll_deg=math.degrees(float(roll_rad)),
+        pitch_deg=-math.degrees(float(pitch_rad)),
+        yaw_deg=origin_yaw_deg - math.degrees(float(yaw_rad)),
+    )
+
+
+def _to_carla_transform(carla_mod: Any, p: CarlaPose) -> Any:
+    return carla_mod.Transform(
+        carla_mod.Location(x=p.x, y=p.y, z=p.z),
+        carla_mod.Rotation(pitch=p.pitch_deg, yaw=p.yaw_deg, roll=p.roll_deg),
+    )
+
+
+def _select_cone_blueprint(bp_lib: Any, color: str) -> Any:
+    pref = DEFAULT_CONE_BLUEPRINTS.get(color, "static.prop.constructioncone")
+    try:
+        return bp_lib.find(pref)
+    except Exception:
+        matches = bp_lib.filter("*cone*")
+        if not matches:
+            raise RuntimeError("No cone blueprints found in CARLA blueprint library")
+        return matches[0]
+
+
+def _select_vehicle_blueprint(bp_lib: Any, preferred: str) -> Any:
+    try:
+        return bp_lib.find(preferred)
+    except Exception:
+        vehs = bp_lib.filter("vehicle.*")
+        if not vehs:
+            raise RuntimeError("No vehicle blueprints found in CARLA blueprint library")
+        return vehs[0]
+
+
+class CarlaLockstepBridge:
+    """Synchronous, physics-off CARLA 1.0 renderer driven by ``_fsdw_core`` poses."""
+
+    def __init__(self, cfg: CarlaBridgeConfig) -> None:
+        import carla  # type: ignore[import-not-found]
+
+        self._carla = carla
+        self.cfg = cfg
+        self.client = carla.Client(cfg.host, int(cfg.port))
+        self.client.set_timeout(float(cfg.timeout_s))
+        self.server_version = self.client.get_server_version()
+        self.client_version = self.client.get_client_version()
+
+        cur_world = self.client.get_world()
+        cur_map = cur_world.get_map().name.split("/")[-1]
+        if cfg.map_name and cfg.map_name != cur_map:
+            self.world = self.client.load_world(cfg.map_name)
+        else:
+            self.world = cur_world
+
+        self._orig_settings = self.world.get_settings()
+        settings = self.world.get_settings()
+        settings.synchronous_mode = True
+        settings.fixed_delta_seconds = float(cfg.fixed_delta_seconds)
+        self.world.apply_settings(settings)
+
+        weather_preset = getattr(carla.WeatherParameters, cfg.weather, None)
+        if weather_preset is not None:
+            self.world.set_weather(weather_preset)
+
+        self._bp_lib = self.world.get_blueprint_library()
+        self._ego: Any = None
+        self._cones: list[Any] = []
+        self._cameras: list[tuple[CameraSpec, Any, queue.Queue[Any]]] = []
+
+    def setup_scene(self, track_raw: dict[str, Any]) -> dict[str, Any]:
+        """Spawn physics-off ego vehicle, FS track cones, and configured camera rig."""
+        sp = track_raw["start_pose"]
+        ego_pose = fsdw_to_carla_pose(
+            float(sp["x"]),
+            float(sp["y"]),
+            0.05,
+            yaw_rad=float(sp["yaw"]),
+            origin_x=self.cfg.origin_x,
+            origin_y=self.cfg.origin_y,
+            origin_z=self.cfg.origin_z,
+            origin_yaw_deg=self.cfg.origin_yaw_deg,
+        )
+        veh_bp = _select_vehicle_blueprint(self._bp_lib, self.cfg.vehicle_blueprint)
+        self._ego = self.world.try_spawn_actor(veh_bp, _to_carla_transform(self._carla, ego_pose))
+        if self._ego is None:
+            raise RuntimeError(f"Failed to spawn ego vehicle {veh_bp.id} at {ego_pose}")
+        self._ego.set_simulate_physics(False)
+
+        spawned_cones = 0
+        if self.cfg.spawn_cones:
+            for c in track_raw.get("cones", []):
+                cp = fsdw_to_carla_pose(
+                    float(c["x"]),
+                    float(c["y"]),
+                    float(c.get("z", 0.0)),
+                    origin_x=self.cfg.origin_x,
+                    origin_y=self.cfg.origin_y,
+                    origin_z=self.cfg.origin_z,
+                    origin_yaw_deg=self.cfg.origin_yaw_deg,
+                )
+                cbp = _select_cone_blueprint(self._bp_lib, str(c.get("color", "unknown")))
+                actor = self.world.try_spawn_actor(cbp, _to_carla_transform(self._carla, cp))
+                if actor is not None:
+                    try:
+                        actor.set_simulate_physics(False)
+                    except Exception:
+                        pass
+                    self._cones.append(actor)
+                    spawned_cones += 1
+
+        for cam_spec in self.cfg.cameras:
+            cam_bp = self._bp_lib.find("sensor.camera.rgb")
+            cam_bp.set_attribute("image_size_x", str(cam_spec.width))
+            cam_bp.set_attribute("image_size_y", str(cam_spec.height))
+            cam_bp.set_attribute("fov", str(cam_spec.fov_deg))
+            tf = self._carla.Transform(
+                self._carla.Location(x=cam_spec.x, y=cam_spec.y, z=cam_spec.z),
+                self._carla.Rotation(pitch=cam_spec.pitch_deg, yaw=cam_spec.yaw_deg, roll=cam_spec.roll_deg),
+            )
+            cam_actor = self.world.spawn_actor(cam_bp, tf, attach_to=self._ego)
+            q: queue.Queue[Any] = queue.Queue()
+            cam_actor.listen(q.put)
+            self._cameras.append((cam_spec, cam_actor, q))
+
+        return {
+            "map": self.world.get_map().name,
+            "vehicle": self._ego.type_id,
+            "cones_spawned": spawned_cones,
+            "cameras": [c.name for c, _, _ in self._cameras],
+        }
+
+    def step_pose(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        roll_rad: float,
+        pitch_rad: float,
+        yaw_rad: float,
+        *,
+        timeout_s: float = 30.0,
+    ) -> dict[str, Any]:
+        """Update ego transform from ``_fsdw_core``, tick CARLA once, and fetch all camera frames."""
+        pose = fsdw_to_carla_pose(
+            x,
+            y,
+            z,
+            roll_rad,
+            pitch_rad,
+            yaw_rad,
+            origin_x=self.cfg.origin_x,
+            origin_y=self.cfg.origin_y,
+            origin_z=self.cfg.origin_z,
+            origin_yaw_deg=self.cfg.origin_yaw_deg,
+        )
+        self._ego.set_transform(_to_carla_transform(self._carla, pose))
+        frame_id = self.world.tick()
+        frames: dict[str, Any] = {}
+        for spec, _actor, q in self._cameras:
+            while True:
+                img = q.get(timeout=timeout_s)
+                if img.frame >= frame_id:
+                    frames[spec.name] = img
+                    break
+        return frames
+
+    def close(self) -> None:
+        for _spec, actor, _q in self._cameras:
+            try:
+                actor.stop()
+                actor.destroy()
+            except Exception:
+                pass
+        self._cameras.clear()
+        for actor in self._cones:
+            try:
+                actor.destroy()
+            except Exception:
+                pass
+        self._cones.clear()
+        if self._ego is not None:
+            try:
+                self._ego.destroy()
+            except Exception:
+                pass
+            self._ego = None
+        try:
+            self.world.apply_settings(self._orig_settings)
+        except Exception:
+            pass
+
+
+def run_carla_lockstep_demo(
+    *,
+    track_path: Path,
+    rules_path: Path,
+    profile_path: Path,
+    out_dir: Path,
+    host: str = "127.0.0.1",
+    port: int = 2000,
+    map_name: str = "EmptyMap",
+    weather: str = "ClearNoon",
+    width: int = 1280,
+    height: int = 720,
+    baseline_m: float = 0.24,
+    warmup_ticks: int = 15,
+    measured_ticks: int = 60,
+    dynamics_backend: str = "open-car-dynamics",
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+    origin_z: float = 0.5,
+    origin_yaw_deg: float = 0.0,
+    seed: int = 7,
+) -> dict[str, Any]:
+    """Run ``_fsdw_core`` in lockstep with CARLA 1.0 dual stereo cameras and save sample frames."""
+    core = _import_core()
+    track, track_raw = load_track(core, track_path)
+    rules, _ = load_rules(core, rules_path, track_raw["discipline"])
+    vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
+
+    af = core.AutoFollowConfig()
+    af.target_speed_m_s = 12.0
+    af.max_lateral_accel_m_s2 = 7.0
+    af.max_accel_m_s2 = vp.max_accel_m_s2
+    af.max_decel_m_s2 = vp.max_decel_m_s2
+    af.max_steering_rad = vp.max_steering_angle_rad
+    af.wheelbase_m = vp.wheelbase_m
+
+    oc = core.OrchestratorConfig()
+    oc.dynamics_backend = dynamics_backend
+    oc.clock_mode = core.ClockMode.STEP_SYNCED
+    oc.drive_mode = core.DriveMode.AUTO_FOLLOW
+    oc.lidar.enabled = False
+    oc.seed = int(seed)
+    oc.start_immediately = True
+    oc.steering_delay_ms = float(profile_raw["actuation"]["steering_delay_ms"])
+    oc.brake_delay_ms = float(profile_raw["actuation"]["brake_delay_ms"])
+    oc.drive_delay_ms = float(profile_raw["actuation"].get("drive_delay_ms", 15.0))
+
+    orch = core.Orchestrator(track, rules, vp, sensor_cfg, af, oc)
+    orch.reset(int(seed))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg = CarlaBridgeConfig(
+        host=host,
+        port=port,
+        map_name=map_name,
+        weather=weather,
+        fixed_delta_seconds=float(oc.control_dt_s),
+        origin_x=origin_x,
+        origin_y=origin_y,
+        origin_z=origin_z,
+        origin_yaw_deg=origin_yaw_deg,
+        cameras=default_stereo_rig(width=width, height=height, baseline_m=baseline_m),
+    )
+
+    bridge = CarlaLockstepBridge(cfg)
+    try:
+        scene = bridge.setup_scene(track_raw)
+
+        # Warm-up ticks (shader compilation & initial vehicle motion)
+        last_frames: dict[str, Any] = {}
+        for _ in range(max(1, warmup_ticks)):
+            st = orch.step()
+            gt = st.ground_truth
+            last_frames = bridge.step_pose(gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw)
+
+        t0 = time.perf_counter()
+        for _ in range(max(1, measured_ticks)):
+            st = orch.step()
+            gt = st.ground_truth
+            last_frames = bridge.step_pose(gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw)
+        dt_s = time.perf_counter() - t0
+        fps = measured_ticks / max(1e-6, dt_s)
+
+        saved: dict[str, str] = {}
+        for cam_name, img in last_frames.items():
+            png_path = out_dir / f"{cam_name}_{width}x{height}.png"
+            img.save_to_disk(str(png_path))
+            saved[cam_name] = str(png_path)
+
+        summary = {
+            "client_version": bridge.client_version,
+            "server_version": bridge.server_version,
+            "scene": scene,
+            "track": track_raw["name"],
+            "dynamics": dynamics_backend,
+            "resolution": f"{width}x{height}",
+            "num_cameras": len(cfg.cameras),
+            "measured_ticks": measured_ticks,
+            "elapsed_s": round(dt_s, 3),
+            "lockstep_fps": round(fps, 2),
+            "ms_per_step": round(1000.0 / max(1e-6, fps), 2),
+            "final_speed_m_s": round(float(st.ground_truth.vx), 2),
+            "saved_frames": saved,
+        }
+        (out_dir / "carla_bridge_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return summary
+    finally:
+        bridge.close()
+
+
+def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
+    p = sub.add_parser("carla", help="CARLA 1.0 (UE 5.8) lockstep FS camera renderer bridge")
+    csub = p.add_subparsers(dest="carla_cmd", required=True)
+
+    p_run = csub.add_parser("run", help="Step _fsdw_core in lockstep with CARLA 1.0 dual stereo cameras")
+    p_run.add_argument("--track", type=Path, default=REPO_ROOT / "spec/examples/track_trackdrive.yaml")
+    p_run.add_argument("--rules", type=Path, default=REPO_ROOT / "spec/examples/rules_fsg_2026.yaml")
+    p_run.add_argument("--profile", type=Path, default=REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+    p_run.add_argument("--out", type=Path, default=REPO_ROOT / "runs/carla-demo")
+    p_run.add_argument("--host", default="127.0.0.1")
+    p_run.add_argument("--port", type=int, default=2000)
+    p_run.add_argument("--map", dest="map_name", default="EmptyMap")
+    p_run.add_argument("--weather", default="ClearNoon")
+    p_run.add_argument("--width", type=int, default=1280)
+    p_run.add_argument("--height", type=int, default=720)
+    p_run.add_argument("--baseline", type=float, default=0.24)
+    p_run.add_argument("--warmup", type=int, default=15)
+    p_run.add_argument("--ticks", type=int, default=60)
+    p_run.add_argument("--dynamics", default="open-car-dynamics")
+    p_run.add_argument("--origin-x", type=float, default=0.0)
+    p_run.add_argument("--origin-y", type=float, default=0.0)
+    p_run.add_argument("--origin-z", type=float, default=0.5)
+    p_run.add_argument("--origin-yaw", type=float, default=0.0)
+    p_run.set_defaults(func=_cmd_carla_run)
+
+
+def _cmd_carla_run(args: argparse.Namespace) -> int:
+    res = run_carla_lockstep_demo(
+        track_path=args.track.resolve(),
+        rules_path=args.rules.resolve(),
+        profile_path=args.profile.resolve(),
+        out_dir=args.out.resolve(),
+        host=args.host,
+        port=args.port,
+        map_name=args.map_name,
+        weather=args.weather,
+        width=args.width,
+        height=args.height,
+        baseline_m=args.baseline,
+        warmup_ticks=args.warmup,
+        measured_ticks=args.ticks,
+        dynamics_backend=args.dynamics,
+        origin_x=args.origin_x,
+        origin_y=args.origin_y,
+        origin_z=args.origin_z,
+        origin_yaw_deg=args.origin_yaw,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
