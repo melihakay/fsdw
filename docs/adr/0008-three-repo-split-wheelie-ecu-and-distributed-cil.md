@@ -34,8 +34,8 @@ As Formula Student Driverless Workbench (**FSDW**) moved into Phase 2 (CARLA 1.0
    - `wheelie.rl` imports `fsdw.gym_env.FsdwGymEnv` directly for zero-ROS training throughput on `celebi`, and exposes a factory compatible with `fsdw run --controller wheelie.rl:make_controller` and `fsdw bench --controller ...` (optionally gated through `--ecu` as well).
 
 4. **Assign Machine Roles by Empirical Hardware Strengths**:
-   - **`celebi` (RTX 3060 12 GB VRAM, 15 GiB RAM)**: CARLA 1.0 sensor renderer, `fsdw` simulation core, `wheelie-ecu`, and fast in-process `wheelie.rl` training/eval.
-   - **`dell-otosan` (125 GiB RAM, RTX A3000 6 GB VRAM)**: Compute-in-the-Loop `wheelie-stack` (camera/LiDAR perception inference fits well within 6 GB VRAM), ROS 2 Jazzy dev containers, heavy builds, and optional Platform services (Postgres + SeaweedFS + Web UI).
+   - **`celebi` (RTX 3060 12 GB VRAM, 15 GiB RAM — Sim & Platform PC)**: CARLA 1.0 sensor renderer, `fsdw` simulation core, `wheelie-ecu`, fast in-process `wheelie.rl` training/eval, **and all Workbench Platform services (Web UI `:8080`, Rerun WASM `:9090` / gRPC `:9876`, Postgres DB, SeaweedFS S3, and job worker)**.
+   - **`dell-otosan` (125 GiB RAM, RTX A3000 6 GB VRAM — Autonomy Compute PC)**: Pure Compute-in-the-Loop **`wheelie-stack`** (camera/LiDAR perception inference on 6 GB GPU, SLAM, planning, control, CAN bridge), ROS 2 Jazzy dev builds, and zero simulator/platform services — matching the exact on-car compute boundary.
 
 ## Alternatives Considered
 

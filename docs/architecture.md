@@ -346,31 +346,33 @@ flowchart LR
 
 ### Deployment Matrix by Scenario
 
-| Scenario | Simulator Host (`celebi`: RTX 3060 12 GB, 15 GiB RAM) | Compute Host (`dell-otosan`: 125 GiB RAM, RTX A3000 6 GB) | Transport & Interfaces |
+> **Platform Services Rule:** All workbench services (**Web UI `:8080`**, **Rerun WASM `:9090` + gRPC `:9876`**, **Postgres 16 DB**, **SeaweedFS S3**, and **background worker**) always run on the **Sim PC (`celebi`)** — never on the autonomy compute PC (`dell-otosan`), keeping the compute PC strictly dedicated to the autonomy stack.
+
+| Scenario | Simulator & Platform PC (`celebi`: RTX 3060 12 GB, 15 GiB RAM) | Autonomy Compute PC (`dell-otosan`: 125 GiB RAM, RTX A3000 6 GB) | Transport & Interfaces |
 | --- | --- | --- | --- |
-| **A. Fast RL Training & Eval** | `fsdw` (`_fsdw_core` + `FsdwGymEnv`) + `wheelie.rl` trainer & `fsdw bench --controller wheelie.rl:make_controller` (headless, in-process, optional `--ecu`) | Optional: Postgres + SeaweedFS + Web UI / Rerun archive | In-process Python/pybind11 (zero ROS 2 overhead) |
-| **B. Single-Machine SIL / CI** | `fsdw_sim_node` (or `fsdw run`) + `wheelie-ecu` (in-process or `tcp://127.0.0.1:9700`) + `wheelie-stack` | Not required (or headless CI runs identically on Dell without CARLA) | In-process / localhost TCP (`:9700`) / `vcan0` / local DDS |
-| **C. Distributed CIL + CARLA 1.0** | **Vehicle Side:** `fsdw_sim_node` + **CARLA 1.0 (UE 5.8)** renderer + **`wheelie-ecu`** (`tcp://127.0.0.1:9700`) + MCAP recorder | **Autonomy Side:** **`wheelie-stack`** (camera/LiDAR perception on 6 GB GPU, SLAM, planner, controller, CAN/ROS bridge) + optional Web UI / Rerun | 1 Gbps Ethernet (`192.168.1.20` ↔ `192.168.1.33`, 1 ms RTT): ROS 2 DDS (sensors/images/LiDAR) + **UDP-CAN (`UdpCanBus`) / ECU topics** (`0x500`–`0x510`) |
-| **D. Physical-ECU HIL** | `fsdw_sim_node` + **CARLA 1.0** + `SocketCanBus(can0)` plant bridge | `wheelie-stack` (or Jetson) on physical `can0`; **Real Hardware ECU** sits on the CAN bus between them | Physical CAN bus (`can0`) + Gigabit Ethernet (sensors) |
-| **E. Real Vehicle** | Offline post-processing & Sim-vs-Real digital twin | On-car compute (Jetson / Dell) runs `wheelie-stack` → real `can0` → **Real ECU & Car**; uploads `run.mcap` via `fsdw upload` | Physical CAN + real sensors |
+| **A. Fast RL Training & Eval** | `fsdw` (`_fsdw_core` + `FsdwGymEnv`) + `wheelie.rl` trainer & `fsdw bench --controller wheelie.rl:make_controller` (headless, in-process, optional `--ecu`) + **UI / Rerun / DB / S3** | Idle / unused (or offline stack development) | In-process Python/pybind11 (zero ROS 2 overhead) |
+| **B. Single-Machine SIL / CI** | `fsdw_sim_node` (or `fsdw run`) + `wheelie-ecu` (in-process or `tcp://127.0.0.1:9700`) + `wheelie-stack` + **UI / Rerun / DB / S3** | Not required (or headless CI runs independently) | In-process / localhost TCP (`:9700`) / `vcan0` / local DDS |
+| **C. Distributed CIL + CARLA 1.0** | **Vehicle & Platform Side:** `fsdw_sim_node` + **CARLA 1.0 (UE 5.8)** renderer + **`wheelie-ecu`** (`tcp://127.0.0.1:9700`) + MCAP recorder + **UI / Rerun / DB / S3** | **Autonomy Side Only:** **`wheelie-stack`** (camera/LiDAR perception on 6 GB GPU, SLAM, planner, controller, CAN/ROS bridge) | 1 Gbps Ethernet (`192.168.1.20` ↔ `192.168.1.33`, 1 ms RTT): ROS 2 DDS (sensors/images/LiDAR) + **UDP-CAN (`UdpCanBus`) / ECU topics** (`0x500`–`0x510`) |
+| **D. Physical-ECU HIL** | `fsdw_sim_node` + **CARLA 1.0** + `SocketCanBus(can0)` plant bridge + **UI / Rerun / DB / S3** | `wheelie-stack` (or Jetson) on physical `can0`; **Real Hardware ECU** sits on the CAN bus between them | Physical CAN bus (`can0`) + Gigabit Ethernet (sensors) |
+| **E. Real Vehicle** | Offline post-processing, Sim-vs-Real digital twin, and **UI / Rerun / DB / S3** | On-car compute (Jetson / Dell) runs `wheelie-stack` → real `can0` → **Real ECU & Car**; uploads `run.mcap` via `fsdw upload` to `celebi` | Physical CAN + real sensors |
 
 ### Scenario C: Distributed Compute-in-the-Loop (CIL) Topology
 
-In CIL, **`wheelie-ecu` runs on `celebi` (the simulator host)** even though its source code lives in `wheelie`. This places the Gigabit Ethernet link at the exact physical boundary between the **Autonomy Computer** and the **Vehicle** (so `dell-otosan` runs the unmodified competition stack):
+In CIL, **`wheelie-ecu` and all Platform services (Web UI, Rerun, Postgres DB, SeaweedFS S3) run on `celebi` (the simulator PC)**, even though `wheelie-ecu`'s source code lives in `wheelie`. This places the Gigabit Ethernet link at the exact physical boundary between the **Autonomy Computer** and the **Vehicle** (so `dell-otosan` runs only the unmodified competition stack):
 
 ```mermaid
 flowchart LR
-    subgraph Celebi["celebi — Vehicle & Simulator Host (192.168.1.20 · RTX 3060 12 GB · 15 GiB RAM)"]
+    subgraph Celebi["celebi — Sim, Vehicle & Platform PC (192.168.1.20 · RTX 3060 12 GB · 15 GiB RAM)"]
         Core["fsdw_sim_node / _fsdw_core (1 kHz OCD RWD+LSD, RaceControl, LiDAR)"]
         Carla["CARLA 1.0 (UE 5.8, Physics Off · 24–34 FPS @ 720p)"]
         ECU["wheelie-ecu Daemon (from wheelie repo · DBC, AS State, Watchdog, EBS)"]
-        Rec["MCAP Recorder (run.mcap)"]
+        Platform["Workbench Services (Web UI :8080, Rerun :9090/:9876, Postgres DB, SeaweedFS S3, MCAP)"]
         Core -->|"6-DOF pose (RPC :2000)"| Carla
         Core <-->|"PlantState / PlantActuatorCommand (tcp://127.0.0.1:9700)"| ECU
-        Core --> Rec
+        Core -->|"run.mcap & live gRPC"| Platform
     end
 
-    subgraph Dell["dell-otosan — Autonomy Compute Host (192.168.1.33 · 125 GiB RAM · RTX A3000 6 GB)"]
+    subgraph Dell["dell-otosan — Pure Autonomy Compute PC (192.168.1.33 · 125 GiB RAM · RTX A3000 6 GB)"]
         Perc["wheelie Perception (Camera + LiDAR Inference on 6 GB GPU)"]
         Plan["wheelie SLAM, Path Planner & Controller"]
         CanBr["wheelie CAN / ROS Bridge"]
