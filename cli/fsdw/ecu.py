@@ -14,15 +14,18 @@ Supports:
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import socket
+import socketserver
 import struct
+import threading
 from abc import ABC, abstractmethod
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # FSG AS & EBS enum values matching fsdw_msgs/VehicleState and FSG Data Logger 0x502
 AS_OFF = 1
@@ -205,6 +208,60 @@ class SocketCanBus(CanBus):
         self._sock.close()
 
 
+class UdpCanBus(CanBus):
+    """Lightweight CAN-over-UDP transport for cross-machine CIL (e.g. Dell <-> celebi).
+
+    Wire format (24 bytes, network byte order):
+      float64 timestamp_s | uint32 frame_id | uint8 dlc | 3x pad | 8s payload
+    """
+
+    _UDP_FMT = "!dIB3x8s"
+
+    def __init__(
+        self,
+        bind_addr: tuple[str, int] = ("0.0.0.0", 0),
+        peer_addr: tuple[str, int] | None = None,
+        auto_peer: bool = False,
+    ) -> None:
+        self.peer_addr = peer_addr
+        self.auto_peer = auto_peer
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(bind_addr)
+        self._sock.setblocking(False)
+        self.local_addr: tuple[str, int] = self._sock.getsockname()
+        self.name = f"udp://{self.local_addr[0]}:{self.local_addr[1]}"
+
+    def send(self, frame: CanFrame) -> None:
+        if self.peer_addr is None:
+            return
+        dlc = min(8, len(frame.data))
+        padded = frame.data[:8].ljust(8, b"\x00")
+        pkt = struct.pack(self._UDP_FMT, float(frame.timestamp_s), int(frame.frame_id) & 0x1FFFFFFF, dlc, padded)
+        try:
+            self._sock.sendto(pkt, self.peer_addr)
+        except OSError:
+            pass
+
+    def recv_all(self) -> list[CanFrame]:
+        out: list[CanFrame] = []
+        while True:
+            try:
+                pkt, addr = self._sock.recvfrom(64)
+            except BlockingIOError:
+                break
+            if len(pkt) < 24:
+                continue
+            if self.auto_peer and self.peer_addr is None:
+                self.peer_addr = addr
+            ts, can_id, dlc, data = struct.unpack(self._UDP_FMT, pkt[:24])
+            out.append(CanFrame(timestamp_s=ts, frame_id=can_id & 0x1FFFFFFF, data=data[: min(8, dlc)]))
+        return out
+
+    def close(self) -> None:
+        self._sock.close()
+
+
 @dataclass
 class EcuDecodedCommand:
     steering_angle_rad: float = 0.0
@@ -231,6 +288,9 @@ class EcuStatus:
 
 class EcuEmulatorPlugin(ABC):
     """Base interface implemented by teams for their vehicle-specific ECU behavior."""
+
+    def reset(self) -> None:
+        """Reset internal ECU state between simulation episodes."""
 
     @abstractmethod
     def encode_vehicle_state(self, sim_time_s: float, vehicle_state: dict[str, Any]) -> list[CanFrame]: ...
@@ -267,6 +327,14 @@ class ReferenceFsgEcuPlugin(EcuEmulatorPlugin):
         self._last_rx_s: float | None = None
         self._last_hb: int | None = None
         self._cycle_times_ms: list[float] = []
+
+    def reset(self) -> None:
+        self.status = EcuStatus()
+        self.last_cmd = EcuDecodedCommand()
+        self._ready_since_s = None
+        self._last_rx_s = None
+        self._last_hb = None
+        self._cycle_times_ms.clear()
 
     def encode_vehicle_state(self, sim_time_s: float, vehicle_state: dict[str, Any]) -> list[CanFrame]:
         vx_kmh = max(0.0, float(vehicle_state.get("vx", 0.0)) * 3.6)
@@ -449,3 +517,337 @@ def replay_can_log(
         "max_cycle_time_ms": ecu.status.max_cycle_time_ms,
         "decoded_commands": decoded_cmds,
     }
+
+
+# ---------------------------------------------------------------------------
+# Plant <-> Team ECU bridge (in-process OR network TCP)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PlantState:
+    """Vehicle plant state published from fsdw sim core to a team ECU simulator."""
+
+    sim_time_s: float = 0.0
+    vx: float = 0.0
+    vy: float = 0.0
+    ax: float = 0.0
+    ay: float = 0.0
+    yaw_rate: float = 0.0
+    steering_angle: float = 0.0
+    wheel_fl: float = 0.0
+    wheel_fr: float = 0.0
+    wheel_rl: float = 0.0
+    wheel_rr: float = 0.0
+    brake_pct: float = 0.0
+    motor_pct: float = 0.0
+    ami_state: int = 3
+    lap_counter: int = 0
+    cones_actual: int = 0
+    cones_all: int = 0
+    res_go: bool = False
+    res_emergency: bool = False
+
+    def to_vehicle_state_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "PlantState":
+        valid = {f.name for f in cls.__dataclass_fields__.values()}
+        return cls(**{k: v for k, v in data.items() if k in valid})
+
+
+@dataclass
+class PlantActuatorCommand:
+    """ECU-gated actuator command returned from a team ECU simulator to fsdw sim core."""
+
+    sim_time_s: float = 0.0
+    steering_angle_rad: float = 0.0
+    acceleration_m_s2: float = 0.0
+    as_state: int = AS_OFF
+    ebs_state: int = EBS_ARMED
+    watchdog_ok: bool = True
+    fault_summary: str = ""
+    tx_frames: int = 0
+    rx_frames: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "PlantActuatorCommand":
+        valid = {f.name for f in cls.__dataclass_fields__.values()}
+        return cls(**{k: v for k, v in data.items() if k in valid})
+
+
+def _can_frame_to_dict(frame: CanFrame) -> dict[str, Any]:
+    return {
+        "timestamp_s": float(frame.timestamp_s),
+        "frame_id": int(frame.frame_id),
+        "data_hex": frame.data.hex(),
+    }
+
+
+def _can_frame_from_dict(raw: dict[str, Any]) -> CanFrame:
+    return CanFrame(
+        timestamp_s=float(raw.get("timestamp_s", 0.0)),
+        frame_id=int(raw["frame_id"]),
+        data=bytes.fromhex(str(raw.get("data_hex", ""))),
+    )
+
+
+def encode_stack_command_frame(
+    dbc: DbcDatabase,
+    sim_time_s: float,
+    steering_angle_rad: float,
+    acceleration_m_s2: float,
+    heartbeat: int,
+    as_ready: bool = True,
+    as_finished: bool = False,
+    as_emergency: bool = False,
+    msg_name: str = "FSDW_Stack_Command",
+) -> CanFrame:
+    """Encode an autonomy stack command into a canonical CAN frame using the provided DBC."""
+    fid, data = dbc.encode(
+        msg_name,
+        {
+            "Steering_target_rad": float(steering_angle_rad),
+            "Accel_target_mps2": float(acceleration_m_s2),
+            "AS_ready": 1.0 if as_ready else 0.0,
+            "AS_finished": 1.0 if as_finished else 0.0,
+            "AS_emergency": 1.0 if as_emergency else 0.0,
+            "Heartbeat_counter": float(int(heartbeat) % 16),
+        },
+    )
+    return CanFrame(timestamp_s=sim_time_s, frame_id=fid, data=data)
+
+
+class EcuPlantLink(ABC):
+    """Transport-agnostic link between fsdw sim core (plant) and a team's ECU simulator."""
+
+    @abstractmethod
+    def reset(self) -> None: ...
+
+    @abstractmethod
+    def step(
+        self,
+        plant: PlantState,
+        stack_can_frames: list[CanFrame] | None = None,
+    ) -> PlantActuatorCommand: ...
+
+    def close(self) -> None:
+        """Release any underlying sockets or resources."""
+
+
+class InProcessEcuPlantLink(EcuPlantLink):
+    """Runs a team's EcuEmulatorPlugin directly in-process (same process / SIL / CI).
+
+    When ``can_bus`` is a ``SocketCanBus`` or ``UdpCanBus``, external autonomy stacks
+    (such as ``wheelie-stack`` running on another machine in CIL) exchange CAN frames
+    over that bus while ``fsdw`` ticks the plant in lockstep. When ``can_bus`` is a
+    ``LoopbackCanBus`` (default), inline ``stack_can_frames`` are routed cleanly without
+    echoing ECU TX frames back into RX.
+    """
+
+    def __init__(
+        self,
+        plugin: EcuEmulatorPlugin,
+        can_bus: CanBus | None = None,
+        tx_bus: CanBus | None = None,
+    ) -> None:
+        self.plugin = plugin
+        self.can_bus: CanBus = can_bus if can_bus is not None else LoopbackCanBus()
+        self._is_loopback = isinstance(self.can_bus, LoopbackCanBus)
+        self.tx_bus: CanBus | None = tx_bus if tx_bus is not None else (None if self._is_loopback else self.can_bus)
+        self.last_tx_frames: list[CanFrame] = []
+
+    def reset(self) -> None:
+        self.plugin.reset()
+        self.can_bus.recv_all()
+        self.last_tx_frames.clear()
+
+    def step(
+        self,
+        plant: PlantState,
+        stack_can_frames: list[CanFrame] | None = None,
+    ) -> PlantActuatorCommand:
+        if stack_can_frames:
+            for f in stack_can_frames:
+                self.can_bus.send(f)
+
+        for frame in self.can_bus.recv_all():
+            if frame.timestamp_s <= 0.0:
+                frame = CanFrame(timestamp_s=plant.sim_time_s, frame_id=frame.frame_id, data=frame.data)
+            self.plugin.on_rx_frame(frame)
+
+        st = self.plugin.tick(
+            plant.sim_time_s,
+            res_go=plant.res_go,
+            res_emergency=plant.res_emergency,
+        )
+        tx_frames = self.plugin.encode_vehicle_state(plant.sim_time_s, plant.to_vehicle_state_dict())
+        self.last_tx_frames = tx_frames
+        if self.tx_bus is not None:
+            for f in tx_frames:
+                self.tx_bus.send(f)
+
+        max_decel = float(getattr(self.plugin, "max_decel_m_s2", 18.0))
+        last_cmd: EcuDecodedCommand = getattr(self.plugin, "last_cmd", EcuDecodedCommand())
+        if st.as_state == AS_DRIVING and st.ebs_state != EBS_ACTIVATED:
+            steer = float(last_cmd.steering_angle_rad)
+            accel = float(last_cmd.acceleration_m_s2)
+        elif st.as_state == AS_EMERGENCY or st.ebs_state == EBS_ACTIVATED:
+            steer = 0.0
+            accel = -abs(max_decel)
+        else:
+            steer = 0.0
+            accel = -4.0 if abs(plant.vx) > 0.1 else 0.0
+
+        return PlantActuatorCommand(
+            sim_time_s=plant.sim_time_s,
+            steering_angle_rad=steer,
+            acceleration_m_s2=accel,
+            as_state=st.as_state,
+            ebs_state=st.ebs_state,
+            watchdog_ok=st.watchdog_ok,
+            fault_summary=st.fault_summary,
+            tx_frames=st.tx_frames,
+            rx_frames=st.rx_frames,
+        )
+
+    def close(self) -> None:
+        close_fn = getattr(self.can_bus, "close", None)
+        if callable(close_fn):
+            close_fn()
+        if self.tx_bus is not None and self.tx_bus is not self.can_bus:
+            tx_close = getattr(self.tx_bus, "close", None)
+            if callable(tx_close):
+                tx_close()
+
+
+class _ThreadedTcpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class TcpEcuPlantServer:
+    """Network server hosted inside a team's standalone ECU daemon (e.g. ``wheelie-ecu``).
+
+    Accepts lockstep JSON-over-TCP plant ticks from ``fsdw`` sim core over localhost
+    (same machine, recommended for CIL) or LAN (cross-machine).
+    """
+
+    def __init__(
+        self,
+        ecu_link: InProcessEcuPlantLink,
+        bind_host: str = "0.0.0.0",
+        bind_port: int = 9700,
+        ecu_name: str = "reference-fsg-ecu",
+    ) -> None:
+        self.ecu_link = ecu_link
+        self.ecu_name = ecu_name
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+        parent = self
+
+        class _Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                for raw_line in self.rfile:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        req = json.loads(line.decode("utf-8"))
+                        resp = parent._dispatch(req)
+                    except Exception as exc:
+                        resp = {"ok": False, "error": str(exc)}
+                    self.wfile.write((json.dumps(resp) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+
+        self._server = _ThreadedTcpServer((bind_host, bind_port), _Handler)
+        self.server_address: tuple[str, int] = self._server.server_address
+
+    def _dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
+        op = req.get("op")
+        with self._lock:
+            if op == "ping":
+                return {"ok": True, "ecu": self.ecu_name}
+            if op == "reset":
+                self.ecu_link.reset()
+                return {"ok": True}
+            if op == "step":
+                plant = PlantState.from_dict(req.get("plant", {}))
+                raw_frames = req.get("stack_can_frames") or []
+                frames = [_can_frame_from_dict(f) for f in raw_frames] if raw_frames else None
+                cmd = self.ecu_link.step(plant, stack_can_frames=frames)
+                return {"ok": True, "cmd": cmd.to_dict()}
+            return {"ok": False, "error": f"Unknown op: {op!r}"}
+
+    def serve_forever(self) -> None:
+        self._server.serve_forever()
+
+    def start_background(self) -> None:
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def shutdown(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self.ecu_link.close()
+
+
+class TcpEcuPlantClient(EcuPlantLink):
+    """Client used by ``fsdw`` sim core to drive an out-of-process team ECU over TCP."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 9700, timeout_s: float = 2.0) -> None:
+        self.host = host
+        self.port = int(port)
+        self.timeout_s = float(timeout_s)
+        self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout_s)
+        self._sock.settimeout(self.timeout_s)
+        try:
+            self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        self._rfile = self._sock.makefile("rb")
+        self._wfile = self._sock.makefile("wb")
+
+    def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self._wfile.write((json.dumps(payload) + "\n").encode("utf-8"))
+        self._wfile.flush()
+        line = self._rfile.readline()
+        if not line:
+            raise ConnectionError(f"ECU server {self.host}:{self.port} closed connection")
+        resp = json.loads(line.decode("utf-8"))
+        if not resp.get("ok"):
+            raise RuntimeError(f"ECU server error: {resp.get('error', 'unknown')}")
+        return resp
+
+    def ping(self) -> str:
+        return str(self._rpc({"op": "ping"}).get("ecu", ""))
+
+    def reset(self) -> None:
+        self._rpc({"op": "reset"})
+
+    def step(
+        self,
+        plant: PlantState,
+        stack_can_frames: list[CanFrame] | None = None,
+    ) -> PlantActuatorCommand:
+        payload: dict[str, Any] = {"op": "step", "plant": plant.to_vehicle_state_dict()}
+        if stack_can_frames:
+            payload["stack_can_frames"] = [_can_frame_to_dict(f) for f in stack_can_frames]
+        resp = self._rpc(payload)
+        return PlantActuatorCommand.from_dict(resp["cmd"])
+
+    def close(self) -> None:
+        for obj in (self._wfile, self._rfile, self._sock):
+            try:
+                obj.close()
+            except OSError:
+                pass

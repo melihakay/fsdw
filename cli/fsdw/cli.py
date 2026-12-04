@@ -11,6 +11,7 @@ import yaml
 from fsdw.audit import ingest_car_run
 from fsdw.bench import run_benchmark_suite
 from fsdw.metrics import evaluate_mcap_run
+from fsdw.plugins import load_controller_plugin, load_ecu_link
 from fsdw.runner import REPO_ROOT, run_simulation
 from fsdw.sysid import open_loop_dynamics_check
 from fsdw.web import create_server
@@ -91,6 +92,31 @@ def main(argv: list[str] | None = None) -> int:
         default=0.0,
         help="Optional per-step sleep (s) when --live-rerun is enabled (e.g. 0.03 for real-time viewing)",
     )
+    p_run.add_argument(
+        "--controller",
+        type=str,
+        default=None,
+        help="External team controller/RL plugin spec: pkg.module:factory[?k=v]",
+    )
+    p_run.add_argument(
+        "--controller-arg",
+        action="append",
+        default=[],
+        help="Extra key=value argument passed to --controller factory (repeatable)",
+    )
+    p_run.add_argument("--stack-name", type=str, default=None, help="Override stack name recorded in metadata")
+    p_run.add_argument(
+        "--ecu",
+        type=str,
+        default=None,
+        help="Team ECU link spec: tcp://host:port OR pkg.module:factory[?k=v]",
+    )
+    p_run.add_argument(
+        "--ecu-arg",
+        action="append",
+        default=[],
+        help="Extra key=value argument passed to --ecu plugin (repeatable)",
+    )
 
     p_bench = sub.add_parser("bench", help="Run the multi-discipline FSG headless benchmark suite")
     p_bench.add_argument(
@@ -110,6 +136,31 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--dynamics", type=str, default=None, help="Override dynamics backend")
     p_bench.add_argument("--suite-id", type=str, default=None, help="Explicit suite ID")
     p_bench.add_argument("--record-lidar", action="store_true", help="Record 3D LiDAR & perception cones in benchmark runs")
+    p_bench.add_argument(
+        "--controller",
+        type=str,
+        default=None,
+        help="External team controller/RL plugin spec: pkg.module:factory[?k=v]",
+    )
+    p_bench.add_argument(
+        "--controller-arg",
+        action="append",
+        default=[],
+        help="Extra key=value argument passed to --controller factory (repeatable)",
+    )
+    p_bench.add_argument("--stack-name", type=str, default=None, help="Override stack name recorded in metadata")
+    p_bench.add_argument(
+        "--ecu",
+        type=str,
+        default=None,
+        help="Team ECU link spec: tcp://host:port OR pkg.module:factory[?k=v]",
+    )
+    p_bench.add_argument(
+        "--ecu-arg",
+        action="append",
+        default=[],
+        help="Extra key=value argument passed to --ecu plugin (repeatable)",
+    )
 
     p_eval = sub.add_parser("eval", help="Evaluate an existing recorded MCAP run")
     p_eval.add_argument("mcap", type=Path, help="Path to run.mcap or run directory")
@@ -159,22 +210,43 @@ def main(argv: list[str] | None = None) -> int:
         return int(plugin_func(args) or 0)
 
     if args.cmd == "run":
-        res = run_simulation(
-            track_path=args.track.resolve(),
-            rules_path=args.rules.resolve(),
-            profile_path=args.profile.resolve(),
-            output_dir=args.out.resolve(),
-            seed=args.seed,
-            target_speed=args.target_speed,
-            max_lat_accel=args.max_lat_accel,
-            max_sim_time_s=args.max_time,
-            run_id=args.run_id,
-            dynamics_backend=args.dynamics,
-            recording_profile=args.recording_profile,
-            record_lidar=args.record_lidar,
-            live_rerun=args.live_rerun,
-            live_pace_s=args.live_pace,
-        )
+        ctrl = None
+        stack_name = args.stack_name
+        if args.controller:
+            ctrl, plugin_stack = load_controller_plugin(args.controller, extra_args=args.controller_arg)
+            stack_name = stack_name or plugin_stack
+        ecu_link = None
+        ecu_dbc = None
+        if args.ecu:
+            ecu_link, ecu_dbc = load_ecu_link(
+                args.ecu,
+                extra_args=args.ecu_arg,
+                default_dbc_path=REPO_ROOT / "spec/examples/can/fsg_reference.dbc",
+            )
+        try:
+            res = run_simulation(
+                track_path=args.track.resolve(),
+                rules_path=args.rules.resolve(),
+                profile_path=args.profile.resolve(),
+                output_dir=args.out.resolve(),
+                seed=args.seed,
+                target_speed=args.target_speed,
+                max_lat_accel=args.max_lat_accel,
+                max_sim_time_s=args.max_time,
+                run_id=args.run_id,
+                dynamics_backend=args.dynamics,
+                recording_profile=args.recording_profile,
+                record_lidar=args.record_lidar,
+                live_rerun=args.live_rerun,
+                live_pace_s=args.live_pace,
+                stack_name=stack_name,
+                controller=ctrl,
+                ecu_link=ecu_link,
+                ecu_dbc=ecu_dbc,
+            )
+        finally:
+            if ecu_link is not None:
+                ecu_link.close()
         s = res["summary"]
         print(f"Run ID:         {res['metadata_obj']['run_id']}")
         print(f"Status:         {s['status']} (AS: {s['as_state']}, Clean stop: {s['stopped_cleanly']})")
@@ -189,15 +261,36 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "bench":
-        report = run_benchmark_suite(
-            rules_path=args.rules.resolve(),
-            profile_path=args.profile.resolve(),
-            output_dir=args.out.resolve(),
-            seed=args.seed,
-            dynamics_backend=args.dynamics,
-            suite_id=args.suite_id,
-            record_lidar=args.record_lidar,
-        )
+        ctrl = None
+        stack_name = args.stack_name
+        if args.controller:
+            ctrl, plugin_stack = load_controller_plugin(args.controller, extra_args=args.controller_arg)
+            stack_name = stack_name or plugin_stack
+        ecu_link = None
+        ecu_dbc = None
+        if args.ecu:
+            ecu_link, ecu_dbc = load_ecu_link(
+                args.ecu,
+                extra_args=args.ecu_arg,
+                default_dbc_path=REPO_ROOT / "spec/examples/can/fsg_reference.dbc",
+            )
+        try:
+            report = run_benchmark_suite(
+                rules_path=args.rules.resolve(),
+                profile_path=args.profile.resolve(),
+                output_dir=args.out.resolve(),
+                seed=args.seed,
+                dynamics_backend=args.dynamics,
+                suite_id=args.suite_id,
+                stack_name=stack_name,
+                controller=ctrl,
+                record_lidar=args.record_lidar,
+                ecu_link=ecu_link,
+                ecu_dbc=ecu_dbc,
+            )
+        finally:
+            if ecu_link is not None:
+                ecu_link.close()
         print(f"Benchmark Suite: {report['suite_id']} ({report['dynamics_backend']}, {report['rules']}, seed={report['seed']})")
         for d in report["disciplines"]:
             s = d["summary"]

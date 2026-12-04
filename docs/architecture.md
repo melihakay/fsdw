@@ -310,3 +310,90 @@ erDiagram
         timestamp created_at
     }
 ```
+
+---
+
+## 9. Three-Repository Split & Multi-Machine Deployment Scenarios ("What Works Where")
+
+FSD Workbench uses a **three-repository architecture** so team-proprietary autonomy, ECU firmware/DBC, and RL policies live in a private team repo (`wheelie`) while depending cleanly on `fsdw_msgs` (ROS 2 contract) and `fsdw` (simulator, CARLA renderer, Gymnasium environment, plugin hooks, and scoring):
+
+```mermaid
+flowchart LR
+    subgraph PublicContract["melihakay/fsdw_msgs (Public)"]
+        Msgs["ROS 2 /fsdw/* Messages & Services (Jazzy / Humble)"]
+    end
+
+    subgraph PublicWorkbench["melihakay/fsdw (Public Workbench)"]
+        Core["C++20 _fsdw_core (OCD RWD+LSD, RaceControl, 3D LiDAR)"]
+        CarlaBridge["CARLA 1.0 UE 5.8 Camera Renderer Bridge"]
+        Gym["FsdwGymEnv / FsdwVecEnv"]
+        EcuAPI["ECU & Controller Abstractions (EcuPlantLink, TcpEcuPlant, UdpCanBus, ControllerPlugin)"]
+        EvalUI["MCAP Recorder, Metrics, Rerun 3D, Web UI, Platform"]
+    end
+
+    subgraph PrivateTeam["melihakay/wheelie (Private Team Repo)"]
+        Stack["wheelie/stack (ROS 2 Perception, SLAM, Planning, Control)"]
+        TeamEcu["wheelie/ecu (WheelieEcuPlugin, Team DBC, wheelie-ecu Daemon)"]
+        TeamRL["wheelie/rl (Cone Features, PPO+DAgger Trainer, .npz Policy, Plugin Factory)"]
+    end
+
+    PublicWorkbench -->|"publishes / subscribes"| PublicContract
+    Stack -->|"ROS 2 /fsdw/* & CAN"| PublicContract
+    TeamEcu -->|"implements EcuEmulatorPlugin / TcpEcuPlantServer"| EcuAPI
+    TeamRL -->|"trains on FsdwGymEnv & plugs into --controller"| Gym
+    TeamRL -->|"benchmarks via fsdw run/bench"| EcuAPI
+```
+
+### Deployment Matrix by Scenario
+
+| Scenario | Simulator Host (`celebi`: RTX 3060 12 GB, 15 GiB RAM) | Compute Host (`dell-otosan`: 125 GiB RAM, RTX A3000 6 GB) | Transport & Interfaces |
+| --- | --- | --- | --- |
+| **A. Fast RL Training & Eval** | `fsdw` (`_fsdw_core` + `FsdwGymEnv`) + `wheelie.rl` trainer & `fsdw bench --controller wheelie.rl:make_controller` (headless, in-process, optional `--ecu`) | Optional: Postgres + SeaweedFS + Web UI / Rerun archive | In-process Python/pybind11 (zero ROS 2 overhead) |
+| **B. Single-Machine SIL / CI** | `fsdw_sim_node` (or `fsdw run`) + `wheelie-ecu` (in-process or `tcp://127.0.0.1:9700`) + `wheelie-stack` | Not required (or headless CI runs identically on Dell without CARLA) | In-process / localhost TCP (`:9700`) / `vcan0` / local DDS |
+| **C. Distributed CIL + CARLA 1.0** | **Vehicle Side:** `fsdw_sim_node` + **CARLA 1.0 (UE 5.8)** renderer + **`wheelie-ecu`** (`tcp://127.0.0.1:9700`) + MCAP recorder | **Autonomy Side:** **`wheelie-stack`** (camera/LiDAR perception on 6 GB GPU, SLAM, planner, controller, CAN/ROS bridge) + optional Web UI / Rerun | 1 Gbps Ethernet (`192.168.1.20` ↔ `192.168.1.33`, 1 ms RTT): ROS 2 DDS (sensors/images/LiDAR) + **UDP-CAN (`UdpCanBus`) / ECU topics** (`0x500`–`0x510`) |
+| **D. Physical-ECU HIL** | `fsdw_sim_node` + **CARLA 1.0** + `SocketCanBus(can0)` plant bridge | `wheelie-stack` (or Jetson) on physical `can0`; **Real Hardware ECU** sits on the CAN bus between them | Physical CAN bus (`can0`) + Gigabit Ethernet (sensors) |
+| **E. Real Vehicle** | Offline post-processing & Sim-vs-Real digital twin | On-car compute (Jetson / Dell) runs `wheelie-stack` → real `can0` → **Real ECU & Car**; uploads `run.mcap` via `fsdw upload` | Physical CAN + real sensors |
+
+### Scenario C: Distributed Compute-in-the-Loop (CIL) Topology
+
+In CIL, **`wheelie-ecu` runs on `celebi` (the simulator host)** even though its source code lives in `wheelie`. This places the Gigabit Ethernet link at the exact physical boundary between the **Autonomy Computer** and the **Vehicle** (so `dell-otosan` runs the unmodified competition stack):
+
+```mermaid
+flowchart LR
+    subgraph Celebi["celebi — Vehicle & Simulator Host (192.168.1.20 · RTX 3060 12 GB · 15 GiB RAM)"]
+        Core["fsdw_sim_node / _fsdw_core (1 kHz OCD RWD+LSD, RaceControl, LiDAR)"]
+        Carla["CARLA 1.0 (UE 5.8, Physics Off · 24–34 FPS @ 720p)"]
+        ECU["wheelie-ecu Daemon (from wheelie repo · DBC, AS State, Watchdog, EBS)"]
+        Rec["MCAP Recorder (run.mcap)"]
+        Core -->|"6-DOF pose (RPC :2000)"| Carla
+        Core <-->|"PlantState / PlantActuatorCommand (tcp://127.0.0.1:9700)"| ECU
+        Core --> Rec
+    end
+
+    subgraph Dell["dell-otosan — Autonomy Compute Host (192.168.1.33 · 125 GiB RAM · RTX A3000 6 GB)"]
+        Perc["wheelie Perception (Camera + LiDAR Inference on 6 GB GPU)"]
+        Plan["wheelie SLAM, Path Planner & Controller"]
+        CanBr["wheelie CAN / ROS Bridge"]
+        Perc --> Plan --> CanBr
+    end
+
+    Carla -->|"Camera RGB / Depth (1 Gbps LAN · ROS 2 DDS)"| Perc
+    Core -->|"3D LiDAR, IMU, GNSS (1 Gbps LAN · ROS 2 DDS)"| Perc
+    ECU <-->|"FSG CAN 0x500-0x510 (1 Gbps LAN · UdpCanBus / ROS)"| CanBr
+```
+
+> **Optional remote ECU deployment:** Because `TcpEcuPlantClient` connects to any `tcp://host:port` endpoint, a team can also run `wheelie-ecu` on `dell-otosan` (`--ecu tcp://192.168.1.33:9700`) or a third host without changing `fsdw`.
+
+### Scenario A: Fast RL Iteration Loop (All In-Process on `celebi`)
+
+```mermaid
+flowchart LR
+    subgraph CelebiRL["celebi — High-Throughput In-Process RL Loop (Zero ROS 2)"]
+        GymEnv["fsdw.gym_env.FsdwGymEnv (C++20 _fsdw_core + Procedural Tracks)"]
+        Trainer["wheelie.rl PPO + DAgger Trainer"]
+        Export["Portable .npz / .zip Policy"]
+        Bench["fsdw bench --controller wheelie.rl:make_controller (--ecu optional)"]
+        GymEnv <-->|"step() / obs / reward"| Trainer
+        Trainer --> Export --> Bench
+    end
+```

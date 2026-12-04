@@ -113,6 +113,7 @@ Work proceeds sequentially through the four active deliverables:
 | Workstream | Status | Why Deferred & Re-entry Condition |
 | --- | --- | --- |
 | **Synthetic 3D LiDAR Dataset Exporter** | Delayed | Explicitly deprioritized in favor of Trackgen, Sim-vs-Real, Platform UI, and RL benchmarking. |
-| **Phase 2 · CARLA 1.0 (UE5) Camera Renderer & 3D Assets** | Deferred | Requires ~130 GB disk + ≥32 GB RAM; dev host currently has 15 GB RAM. Resume after hardware upgrade. |
-| **Phase 5 · Real-Time Jetson & Physical CAN HIL** | Deferred | Excluded from current sprint until target Jetson/vehicle hardware is connected. CPU-side CAN/ECU emulator & DBC codec are already implemented in [cli/fsdw/ecu.py](../cli/fsdw/ecu.py). |
+| **Phase 2 · CARLA 1.0 (UE5) Camera Renderer & 3D Assets** | Active (Validated on `celebi`) | Empirical smoke test passed on `celebi` RTX 3060 12 GB (**24.4 FPS** `Town10HD_Opt` 720p, **34.4 FPS** `EmptyMap` 720p, peak 8.6 GB VRAM; OOMs on Dell 6 GB VRAM). Next: FS cone/track content pack & lockstep camera bridge. |
+| **Three-Repo Split (`wheelie`) & Distributed CIL** | In Progress | `fsdw` now exposes `EcuPlantLink` (`InProcessEcuPlantLink`, `TcpEcuPlantServer`/`Client`, `UdpCanBus`) and `ControllerPlugin` (`--controller`, `--ecu`) per [ADR-0008](adr/0008-three-repo-split-wheelie-ecu-and-distributed-cil.md). Next: scaffold private `melihakay/wheelie` repo (autonomy stack, team ECU daemon, team RL agent). |
+| **Phase 5 · Real-Time Jetson & Physical CAN HIL** | Deferred | Excluded until target Jetson/vehicle hardware is connected. CPU-side CAN/ECU emulator, DBC codec, `UdpCanBus`, and TCP Plant↔ECU bridge are shipped in [cli/fsdw/ecu.py](../cli/fsdw/ecu.py). |
 | **Phase 6 · Community Public Benchmark Instance** | Future | Only started after at least two external FS teams adopt and co-maintain the workbench. |

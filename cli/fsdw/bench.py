@@ -109,6 +109,8 @@ def run_benchmark_suite(
     stack_name: str | None = None,
     controller: Callable[[Any, Any], tuple[float, float]] | None = None,
     record_lidar: bool = False,
+    ecu_link: Any | None = None,
+    ecu_dbc: Any | None = None,
 ) -> dict[str, Any]:
     now_utc = dt.datetime.now(dt.timezone.utc)
     if suite_id is None:
@@ -140,6 +142,8 @@ def run_benchmark_suite(
             record_lidar=record_lidar,
             stack_name=stack_name,
             controller=controller,
+            ecu_link=ecu_link,
+            ecu_dbc=ecu_dbc,
         )
         backend_used = res["metadata_obj"]["simulator"]["dynamics"]
         rules_label = res["metadata_obj"]["scenario"]["rules"]

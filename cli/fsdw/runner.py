@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 import yaml
 
+from fsdw.ecu import DbcDatabase, EcuPlantLink, PlantState, encode_stack_command_frame
 from fsdw.mcap_writer import McapWriter
 from fsdw.metrics import evaluate_mcap_run
 from fsdw.report import render_html_report
@@ -262,6 +263,8 @@ def run_simulation(
     live_pace_s: float = 0.0,
     stack_name: str | None = None,
     controller: Callable[[Any, Any], tuple[float, float]] | None = None,
+    ecu_link: EcuPlantLink | None = None,
+    ecu_dbc: DbcDatabase | None = None,
 ) -> dict[str, Any]:
     core = _import_core()
 
@@ -284,7 +287,11 @@ def run_simulation(
     oc = core.OrchestratorConfig()
     oc.dynamics_backend = dynamics_backend or profile_raw["dynamics"]["backend"]
     oc.clock_mode = core.ClockMode.STEP_SYNCED
-    oc.drive_mode = core.DriveMode.AUTONOMOUS if controller is not None else core.DriveMode.AUTO_FOLLOW
+    oc.drive_mode = (
+        core.DriveMode.AUTONOMOUS
+        if (controller is not None or ecu_link is not None)
+        else core.DriveMode.AUTO_FOLLOW
+    )
     oc.perception_mode = core.PerceptionMode.RAW
     oc.steering_delay_ms = float(profile_raw["actuation"]["steering_delay_ms"])
     oc.brake_delay_ms = float(profile_raw["actuation"]["brake_delay_ms"])
@@ -321,6 +328,18 @@ def run_simulation(
 
         live_logger = RerunRunLogger(run_id=run_id, grpc_url=live_rerun, track_raw=track_raw)
 
+    if controller is not None:
+        reset_fn = getattr(controller, "reset", None)
+        if callable(reset_fn):
+            reset_fn(track_raw, rules_raw)
+
+    if ecu_link is not None:
+        ecu_link.reset()
+        if ecu_dbc is None:
+            ref_dbc = REPO_ROOT / "spec/examples/can/fsg_reference.dbc"
+            if ref_dbc.exists():
+                ecu_dbc = DbcDatabase.load(ref_dbc)
+
     trajectory: list[tuple[float, float, float]] = []
     all_laps: list[dict[str, Any]] = []
     all_events: list[dict[str, Any]] = []
@@ -343,6 +362,11 @@ def run_simulation(
         ch_race = writer.register_json_channel("/fsdw/race/state", "fsdw_msgs/RaceState")
         ch_events = writer.register_json_channel("/fsdw/race/events", "fsdw_msgs/RaceEvent")
         ch_laps = writer.register_json_channel("/fsdw/race/laps", "fsdw_msgs/LapResult")
+        ch_ecu = (
+            writer.register_json_channel("/fsdw/ecu/state", "fsdw_msgs/EcuState")
+            if ecu_link is not None
+            else None
+        )
         ch_lidar = ch_perc = ch_plan = ch_gt_cones = None
         if rich_recording:
             ch_lidar = writer.register_json_channel("/fsdw/sensors/lidar_main/points", "sensor_msgs/PointCloud2")
@@ -354,7 +378,51 @@ def run_simulation(
         last_step = None
         last_cones_hit = -1
         for seq in range(max_steps):
-            if controller is not None:
+            ecu_act = None
+            if ecu_link is not None:
+                t_sim = float(orch.sim_time())
+                stack_frames = None
+                if controller is not None and ecu_dbc is not None:
+                    steer_req, accel_req = controller(orch, last_step)
+                    as_fin = bool(last_step is not None and last_step.race.status.name == "FINISHED")
+                    stack_frames = [
+                        encode_stack_command_frame(
+                            ecu_dbc,
+                            sim_time_s=t_sim,
+                            steering_angle_rad=float(steer_req),
+                            acceleration_m_s2=float(accel_req),
+                            heartbeat=seq,
+                            as_ready=True,
+                            as_finished=as_fin,
+                        )
+                    ]
+                if last_step is not None:
+                    lgt = last_step.ground_truth
+                    plant = PlantState(
+                        sim_time_s=t_sim,
+                        vx=float(lgt.vx),
+                        vy=float(lgt.vy),
+                        ax=float(last_step.imu.linear_acceleration.x),
+                        ay=float(last_step.imu.linear_acceleration.y),
+                        yaw_rate=float(lgt.yaw_rate),
+                        steering_angle=float(lgt.wheels.steering_angle),
+                        wheel_fl=float(lgt.wheels.fl_rad_s),
+                        wheel_fr=float(lgt.wheels.fr_rad_s),
+                        wheel_rl=float(lgt.wheels.rl_rad_s),
+                        wheel_rr=float(lgt.wheels.rr_rad_s),
+                        lap_counter=int(last_step.race.current_lap),
+                        res_go=True,
+                    )
+                else:
+                    plant = PlantState(sim_time_s=t_sim, res_go=True)
+                ecu_act = ecu_link.step(plant, stack_can_frames=stack_frames)
+                cmd = core.ControlCommand()
+                cmd.stamp = t_sim
+                cmd.longitudinal_mode = core.LongitudinalMode.ACCELERATION
+                cmd.steering_angle = float(ecu_act.steering_angle_rad)
+                cmd.acceleration = float(ecu_act.acceleration_m_s2)
+                step_out = orch.step(cmd)
+            elif controller is not None:
                 steer, accel = controller(orch, last_step)
                 cmd = core.ControlCommand()
                 cmd.stamp = orch.sim_time()
@@ -417,6 +485,8 @@ def run_simulation(
             writer.write_json_message(ch_wheels, t_ns, wheels_msg, sequence=seq)
             writer.write_json_message(ch_imu, t_ns, imu_msg, sequence=seq)
             writer.write_json_message(ch_race, t_ns, race_msg, sequence=seq)
+            if ch_ecu is not None and ecu_act is not None:
+                writer.write_json_message(ch_ecu, t_ns, ecu_act.to_dict(), sequence=seq)
 
             lidar_compact = None
             det_cones_list = None
