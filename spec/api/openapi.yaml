@@ -211,6 +211,26 @@ paths:
         "202":
           description: Job accepted
 
+  /api/tracks:
+    get:
+      summary: List all canonical and procedural tracks with FSG validation stats
+      responses:
+        "200":
+          description: Array of track metadata records
+
+  /api/tracks/{name}:
+    get:
+      summary: Retrieve metadata and validation stats for a single track
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Track metadata JSON
+
   /datasets:
     get:
       summary: Browse exported synthetic datasets and manifests

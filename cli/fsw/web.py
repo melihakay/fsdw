@@ -30,13 +30,19 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from fsw.platform.store import FilesystemStore, RunStore, create_store
+from fsw.trackgen import validate_track
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 # Backward-compatible helpers kept for direct callers/tests
@@ -47,6 +53,145 @@ def discover_runs(runs_dir: Path) -> dict[str, dict[str, Any]]:
 
 def discover_benchmarks(runs_dir: Path) -> list[dict[str, Any]]:
     return FilesystemStore(runs_dir).list_benchmarks()
+
+
+def _track_basic_stats(raw: dict[str, Any]) -> dict[str, Any]:
+    cl = raw.get("centerline") or []
+    closed = bool(raw.get("closed_loop", False))
+    length_m = 0.0
+    if len(cl) >= 2:
+        pts = [(float(p["x"]), float(p["y"])) for p in cl]
+        n = len(pts)
+        for i in range(n if closed else n - 1):
+            p0, p1 = pts[i], pts[(i + 1) % n]
+            length_m += math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+    counts: dict[str, int] = {"blue": 0, "yellow": 0, "orange_small": 0, "orange_large": 0}
+    for c in raw.get("cones") or []:
+        col = str(c.get("color", ""))
+        if col in counts:
+            counts[col] += 1
+    return {
+        "length_m": round(length_m, 2),
+        "min_radius_m": None,
+        "max_straight_m": None,
+        "min_width_m": None,
+        "max_cone_spacing_m": None,
+        "cone_counts": counts,
+    }
+
+
+def discover_tracks(tracks_dirs: list[Path] | None = None) -> dict[str, dict[str, Any]]:
+    """Discover canonical & procedural track YAMLs from `tracks/` and `spec/examples/`."""
+    dirs = tracks_dirs if tracks_dirs is not None else [REPO_ROOT / "tracks", REPO_ROOT / "spec/examples"]
+    found: dict[str, dict[str, Any]] = {}
+    for d in dirs:
+        if not d.exists():
+            continue
+        pattern = "track_*.yaml" if d.name == "examples" else "*.yaml"
+        for p in sorted(d.glob(pattern)):
+            try:
+                raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict) or "cones" not in raw or "name" not in raw:
+                    continue
+            except Exception:
+                continue
+            name = str(raw["name"])
+            if name in found:
+                continue
+            disc = str(raw.get("discipline", "custom"))
+            closed = bool(raw.get("closed_loop", False))
+            if closed and disc in ("trackdrive", "autocross", "custom"):
+                val = validate_track(raw)
+                stats = val["stats"]
+            else:
+                stats = _track_basic_stats(raw)
+                val = {"valid": True, "errors": [], "warnings": [], "stats": stats}
+            found[name] = {
+                "name": name,
+                "discipline": disc,
+                "source": str(raw.get("source", "designed")),
+                "closed_loop": closed,
+                "path": str(p.resolve()),
+                "rel_path": str(p.resolve().relative_to(REPO_ROOT)) if p.resolve().is_relative_to(REPO_ROOT) else p.name,
+                "cone_count": len(raw.get("cones") or []),
+                "stats": stats,
+                "validation": val,
+                "raw": raw,
+            }
+    return found
+
+
+def _render_track_svg(raw: dict[str, Any], *, width: int = 440, height: int = 260) -> str:
+    """Render a crisp dark-theme top-down SVG map of cones, centerline, timing line, and start arrow."""
+    cones = raw.get("cones") or []
+    cl = raw.get("centerline") or []
+    sp = raw.get("start_pose") or {}
+    tls = raw.get("timing_lines") or []
+
+    xs = [float(c["x"]) for c in cones] + [float(p["x"]) for p in cl]
+    ys = [float(c["y"]) for c in cones] + [float(p["y"]) for p in cl]
+    if not xs:
+        xs, ys = [-10.0, 10.0], [-10.0, 10.0]
+
+    min_x, max_x = min(xs) - 3.5, max(xs) + 3.5
+    min_y, max_y = min(ys) - 3.5, max(ys) + 3.5
+    span_x = max(1e-3, max_x - min_x)
+    span_y = max(1e-3, max_y - min_y)
+    pad = 16.0
+    scale = min((width - 2 * pad) / span_x, (height - 2 * pad) / span_y)
+    ox = pad + ((width - 2 * pad) - span_x * scale) * 0.5
+    oy = pad + ((height - 2 * pad) - span_y * scale) * 0.5
+
+    def to_px(x: float, y: float) -> tuple[float, float]:
+        # Flip Y so +Y (north/left) points up on screen
+        return ox + (x - min_x) * scale, height - (oy + (y - min_y) * scale)
+
+    parts = [
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="display:block;background:#020617;border-radius:8px;border:1px solid #1e293b;">'
+    ]
+
+    # Centerline
+    if len(cl) >= 2:
+        pts_str = " ".join(f"{to_px(float(p['x']), float(p['y']))[0]:.1f},{to_px(float(p['x']), float(p['y']))[1]:.1f}" for p in cl)
+        if raw.get("closed_loop"):
+            p0x, p0y = to_px(float(cl[0]["x"]), float(cl[0]["y"]))
+            pts_str += f" {p0x:.1f},{p0y:.1f}"
+        parts.append(
+            f'<polyline points="{pts_str}" fill="none" stroke="#475569" stroke-width="1.8" stroke-dasharray="4,3"/>'
+        )
+
+    # Timing lines
+    for tl in tls:
+        x1, y1 = to_px(float(tl["p1"]["x"]), float(tl["p1"]["y"]))
+        x2, y2 = to_px(float(tl["p2"]["x"]), float(tl["p2"]["y"]))
+        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#f97316" stroke-width="2.5"/>')
+
+    # Cones
+    cone_colors = {
+        "blue": ("#3b82f6", 2.8),
+        "yellow": ("#facc15", 2.8),
+        "orange_small": ("#fb923c", 3.0),
+        "orange_large": ("#ef4444", 3.8),
+    }
+    for c in cones:
+        px, py = to_px(float(c["x"]), float(c["y"]))
+        fill, r = cone_colors.get(str(c.get("color", "")), ("#94a3b8", 2.5))
+        parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{r}" fill="{fill}"/>')
+
+    # Start pose arrow
+    if "x" in sp and "y" in sp:
+        sx, sy = float(sp["x"]), float(sp["y"])
+        yaw = float(sp.get("yaw", 0.0))
+        tip = to_px(sx + 3.2 * math.cos(yaw), sy + 3.2 * math.sin(yaw))
+        left = to_px(sx - 1.2 * math.cos(yaw) - 1.2 * math.sin(yaw), sy - 1.2 * math.sin(yaw) + 1.2 * math.cos(yaw))
+        right = to_px(sx - 1.2 * math.cos(yaw) + 1.2 * math.sin(yaw), sy - 1.2 * math.sin(yaw) - 1.2 * math.cos(yaw))
+        parts.append(
+            f'<polygon points="{tip[0]:.1f},{tip[1]:.1f} {left[0]:.1f},{left[1]:.1f} {right[0]:.1f},{right[1]:.1f}" '
+            f'fill="#22c55e" stroke="#052e16" stroke-width="1"/>'
+        )
+
+    parts.append("</svg>")
+    return "".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +246,10 @@ _BASE_CSS = """
   .viewer-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
                 padding: 8px 12px; background: #0f172a; border-bottom: 1px solid #1e293b; font-size: 12px; color: #94a3b8; }
   iframe.rerun-embed { width: 100%; height: 68vh; min-height: 520px; border: 0; display: block; background: #020617; }
+  .track-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
+  .track-card { background: #111c33; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.15s; }
+  .track-card:hover { border-color: #38bdf8; }
+  .track-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: #94a3b8; }
   code { background: #1e293b; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
   pre { background: #020617; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 12px; color: #cbd5e1; }
   details summary { cursor: pointer; color: #94a3b8; font-weight: 600; font-size: 13px; }
@@ -110,6 +259,7 @@ _BASE_CSS = """
 def _page_shell(title: str, active_nav: str, body_html: str) -> str:
     nav_items = [
         ("/", "home", "Home"),
+        ("/tracks", "tracks", "Tracks"),
         ("/compare", "compare", "Compare"),
         ("/benchmarks/view", "benchmarks", "Benchmarks"),
         ("/simreal", "simreal", "Sim vs Real"),
@@ -299,7 +449,13 @@ def _render_home(
         rid_q = urllib.parse.quote(rid_raw, safe="")
         scen = meta.get("scenario") or {}
         stack = meta.get("stack") or {}
-        track = html.escape(str(scen.get("track", "-")))
+        track_raw_name = str(scen.get("track", "-"))
+        track = html.escape(track_raw_name)
+        track_cell = (
+            f'<a href="/tracks/{urllib.parse.quote(track_raw_name, safe="")}">{track}</a>'
+            if track_raw_name != "-"
+            else "-"
+        )
         disc = html.escape(str(scen.get("discipline", "-")))
         stack_s = html.escape(f"{stack.get('name', '-')}@{stack.get('git_sha', '-')}")
         time_s = _fmt_num(m.get("elapsed_time_s"), " s")
@@ -311,7 +467,7 @@ def _render_home(
         rerun_link = f'<a href="{rerun_ext}" target="_blank">Rerun 3D</a>' if r.get("has_mcap") else "-"
         mcap_link = f'<a href="/runs/{rid_q}/run.mcap">MCAP</a>' if r.get("has_mcap") else "-"
         return (
-            f"<tr><td>{view_link}</td><td>{track}</td><td>{disc}</td><td><code>{stack_s}</code></td>"
+            f"<tr><td>{view_link}</td><td>{track_cell}</td><td>{disc}</td><td><code>{stack_s}</code></td>"
             f"<td>{time_s}</td><td>{badge}</td><td>{report_link} · {rerun_link} · {mcap_link}</td></tr>"
         )
 
@@ -890,6 +1046,151 @@ def _render_simreal_detail(sr: dict[str, Any]) -> str:
     return _page_shell(f"Sim vs Real {rep_id}", "simreal", body)
 
 
+def _render_tracks_gallery(
+    tracks: dict[str, dict[str, Any]],
+    runs: list[dict[str, Any]],
+    discipline_filter: str | None = None,
+) -> str:
+    run_counts: dict[str, int] = {}
+    for r in runs:
+        tname = str((r["metadata"].get("scenario") or {}).get("track", ""))
+        if tname:
+            run_counts[tname] = run_counts.get(tname, 0) + 1
+
+    disciplines = sorted({t["discipline"] for t in tracks.values()})
+    filter_pills = [
+        f'<a class="btn {"primary" if not discipline_filter else ""}" href="/tracks">All ({len(tracks)})</a>'
+    ]
+    for d in disciplines:
+        cnt = sum(1 for t in tracks.values() if t["discipline"] == d)
+        cls = "primary" if discipline_filter == d else ""
+        filter_pills.append(
+            f'<a class="btn {cls}" href="/tracks?discipline={urllib.parse.quote(d, safe="")}">{html.escape(d.title())} ({cnt})</a>'
+        )
+
+    cards = []
+    for name, tr in sorted(tracks.items()):
+        if discipline_filter and tr["discipline"] != discipline_filter:
+            continue
+        name_q = urllib.parse.quote(name, safe="")
+        st = tr["stats"]
+        val_badge = (
+            '<span class="badge ok">FSG VALID</span>'
+            if tr["validation"]["valid"]
+            else '<span class="badge warn">CHECK RULES</span>'
+        )
+        svg = _render_track_svg(tr["raw"], width=420, height=230)
+        rc = run_counts.get(name, 0)
+        min_r = f"{st['min_radius_m']} m" if st.get("min_radius_m") is not None else "—"
+        max_st = f"{st['max_straight_m']} m" if st.get("max_straight_m") is not None else "—"
+        cards.append(
+            f"""
+            <div class="track-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <a href="/tracks/{name_q}" style="font-size:15px;font-weight:700;"><code>{html.escape(name)}</code></a>
+                <div><span class="badge sim">{html.escape(tr['discipline'].upper())}</span> {val_badge}</div>
+              </div>
+              <a href="/tracks/{name_q}" style="display:block;">{svg}</a>
+              <div class="track-meta">
+                <span>Length: <strong>{st.get('length_m', '—')} m</strong></span>
+                <span>Min R: <strong>{min_r}</strong></span>
+                <span>Max Str: <strong>{max_st}</strong></span>
+                <span>Cones: <strong>{tr['cone_count']}</strong></span>
+                <span>Runs: <strong>{rc}</strong></span>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                <span style="color:#64748b;">{html.escape(tr['rel_path'])}</span>
+                <span><a href="/tracks/{name_q}">Inspect →</a> · <a href="/tracks/{name_q}/yaml">YAML</a></span>
+              </div>
+            </div>
+            """
+        )
+
+    body = f"""
+    <h1>Track Library ({len(cards)})</h1>
+    <p class="sub">Browse canonical FSG circuits and procedural Trackdrive layouts. Click any track to inspect geometry, download YAML, or jump into runs executed on it. JSON: <a href="/api/tracks">/api/tracks</a></p>
+    <div class="actions">{''.join(filter_pills)}</div>
+    <div class="track-grid">{''.join(cards) or '<div class="panel">No tracks found. Generate one with <code>fsw track generate --seed 11 --out tracks/t.yaml</code>.</div>'}</div>
+    """
+    return _page_shell("Tracks", "tracks", body)
+
+
+def _render_track_detail(tr: dict[str, Any], runs: list[dict[str, Any]]) -> str:
+    name = tr["name"]
+    name_q = urllib.parse.quote(name, safe="")
+    st = tr["stats"]
+    val = tr["validation"]
+    matching_runs = [
+        r for r in runs if str((r["metadata"].get("scenario") or {}).get("track", "")) == name
+    ]
+
+    run_rows = []
+    for r in matching_runs:
+        rid_raw = r["run_id"]
+        rid_q = urllib.parse.quote(rid_raw, safe="")
+        meta = r["metadata"]
+        m_st = (r.get("metrics") or {}).get("stack") or {}
+        pc = (r.get("metrics") or {}).get("planning_control") or {}
+        stack = meta.get("stack") or {}
+        run_rows.append(
+            f'<tr><td><a href="/runs/{rid_q}/view"><strong><code>{html.escape(rid_raw)}</code></strong></a></td>'
+            f"<td><code>{html.escape(str(stack.get('name', '-')))}@{html.escape(str(stack.get('git_sha', '-')))}</code></td>"
+            f"<td>{html.escape(str(m_st.get('status', '—')))}</td>"
+            f"<td>{_fmt_num(m_st.get('elapsed_time_s'), ' s')}</td>"
+            f"<td>{m_st.get('cones_hit', 0)} / {m_st.get('off_course_count', 0)}</td>"
+            f"<td>{_fmt_num(pc.get('centerline_rmse_m'), ' m')}</td>"
+            f'<td><a href="/runs/{rid_q}/view">Open 3D View →</a></td></tr>'
+        )
+
+    svg = _render_track_svg(tr["raw"], width=860, height=460)
+    val_badge = (
+        '<span class="badge ok">FSG VALID</span>'
+        if val["valid"]
+        else '<span class="badge warn">VALIDATION WARNINGS</span>'
+    )
+    cone_counts = st.get("cone_counts") or {}
+    cli_snippet = (
+        f"PYTHONPATH=cli:core/build python3 -m fsw run --track {tr['rel_path']} --out runs"
+    )
+
+    body = f"""
+    <p class="sub"><a href="/tracks">← Back to Track Library</a></p>
+    <h1>{html.escape(name)} <span class="badge sim">{html.escape(tr['discipline'].upper())}</span> {val_badge}</h1>
+    <p class="sub">File: <code>{html.escape(tr['rel_path'])}</code> · Source: <code>{html.escape(tr['source'])}</code> · Closed loop: <strong>{'Yes' if tr['closed_loop'] else 'No'}</strong></p>
+
+    <div class="actions">
+      <a class="btn primary" href="/tracks/{name_q}/yaml">Download YAML</a>
+      <a class="btn" href="/api/tracks/{name_q}" target="_blank">JSON API</a>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Lap Length</div><div class="val">{_fmt_num(st.get('length_m'), ' m', 1)}</div></div>
+      <div class="kpi"><div class="lbl">Min Turn Radius</div><div class="val">{_fmt_num(st.get('min_radius_m'), ' m', 2)}</div></div>
+      <div class="kpi"><div class="lbl">Max Straight</div><div class="val">{_fmt_num(st.get('max_straight_m'), ' m', 1)}</div></div>
+      <div class="kpi"><div class="lbl">Min Width</div><div class="val">{_fmt_num(st.get('min_width_m'), ' m', 2)}</div></div>
+      <div class="kpi"><div class="lbl">Max Cone Spacing</div><div class="val">{_fmt_num(st.get('max_cone_spacing_m'), ' m', 2)}</div></div>
+      <div class="kpi"><div class="lbl">Cones (B/Y/O)</div><div class="val">{cone_counts.get('blue', 0)}/{cone_counts.get('yellow', 0)}/{cone_counts.get('orange_large', 0) + cone_counts.get('orange_small', 0)}</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>Top-Down Track Layout</h2>
+      <p class="sub">Blue = left boundary · Yellow = right boundary · Red/Orange = start/finish gate · Green arrow = start pose</p>
+      {svg}
+    </div>
+
+    <div class="panel">
+      <h2>Runs on This Track ({len(matching_runs)})</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Run ID</th><th>Stack</th><th>Status</th><th>Elapsed</th><th>Cones / OC</th><th>Centerline RMSE</th><th>Inspect</th></tr></thead>
+        <tbody>{''.join(run_rows) or '<tr><td colspan="7">No runs recorded on this track yet. Run it with the CLI command below.</td></tr>'}</tbody>
+      </table></div>
+      <h3 style="margin-top:16px;">Run This Track from CLI</h3>
+      <pre>{html.escape(cli_snippet)}</pre>
+    </div>
+    """
+    return _page_shell(f"Track {name}", "tracks", body)
+
+
 # ---------------------------------------------------------------------------
 # HTTP Server
 # ---------------------------------------------------------------------------
@@ -902,6 +1203,7 @@ def create_server(
     rerun_port: int | None = None,
     rerun_grpc_port: int = 9876,
     store: RunStore | None = None,
+    tracks_dirs: list[Path] | None = None,
 ) -> ThreadingHTTPServer:
     active_store: RunStore = store or FilesystemStore(Path(runs_dir).resolve())
 
@@ -1018,6 +1320,46 @@ def create_server(
 
             if path == "/live":
                 body = _render_live_view(host_url, rerun_port, rerun_grpc_port).encode("utf-8")
+                self._send_bytes(body, "text/html; charset=utf-8", head_only=head_only)
+                return
+
+            if path == "/tracks":
+                tracks = discover_tracks(tracks_dirs)
+                disc_f = qs.get("discipline", [None])[0]
+                body = _render_tracks_gallery(tracks, active_store.list_runs(), discipline_filter=disc_f).encode("utf-8")
+                self._send_bytes(body, "text/html; charset=utf-8", head_only=head_only)
+                return
+
+            if path == "/api/tracks":
+                tracks = discover_tracks(tracks_dirs)
+                payload = [
+                    {k: v for k, v in tr.items() if k != "raw"}
+                    for tr in sorted(tracks.values(), key=lambda x: x["name"])
+                ]
+                self._send_json(payload)
+                return
+
+            if path.startswith("/api/tracks/"):
+                tname = urllib.parse.unquote(path.split("/", 3)[3])
+                tr = discover_tracks(tracks_dirs).get(tname)
+                if tr is None:
+                    self._send_json({"error": f"Track '{tname}' not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({k: v for k, v in tr.items() if k != "raw"})
+                return
+
+            if path.startswith("/tracks/"):
+                parts = [urllib.parse.unquote(p) for p in path.split("/")[2:]]
+                tname = parts[0]
+                tr = discover_tracks(tracks_dirs).get(tname)
+                if tr is None:
+                    self._send_json({"error": f"Track '{tname}' not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                if len(parts) == 2 and parts[1] == "yaml":
+                    data = Path(tr["path"]).read_bytes()
+                    self._send_bytes(data, "text/yaml; charset=utf-8", head_only=head_only)
+                    return
+                body = _render_track_detail(tr, active_store.list_runs()).encode("utf-8")
                 self._send_bytes(body, "text/html; charset=utf-8", head_only=head_only)
                 return
 

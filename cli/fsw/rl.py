@@ -24,7 +24,7 @@ import numpy as np
 
 from fsw.bench import run_benchmark_suite
 from fsw.gym_env import FswGymEnv, register_gym_envs
-from fsw.runner import REPO_ROOT, _git_sha, _import_core, load_rules, load_track, load_vehicle_profile
+from fsw.runner import REPO_ROOT, _git_sha, _import_core, load_rules, load_track, load_vehicle_profile, run_simulation
 from fsw.trackgen import generate_track, track_dict_to_core
 
 
@@ -660,6 +660,32 @@ def _cmd_rl_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_rl_run(args: argparse.Namespace) -> int:
+    res = run_simulation(
+        track_path=args.track.resolve(),
+        rules_path=args.rules.resolve(),
+        profile_path=args.profile.resolve(),
+        output_dir=args.out.resolve(),
+        seed=args.seed,
+        max_sim_time_s=args.max_time,
+        run_id=args.run_id,
+        dynamics_backend=args.dynamics,
+        record_lidar=args.record_lidar,
+        stack_name=args.stack_name,
+        controller=make_policy_controller(args.model.resolve(), max_speed_m_s=args.max_speed),
+    )
+    s = res["summary"]
+    m_pc = res["metrics"]["planning_control"]
+    cl = m_pc.get("centerline_rmse_m")
+    cl_s = f"{cl:.3f} m" if cl is not None else "n/a"
+    print(
+        f"RL Run {res['metadata_obj']['run_id']} on {res['metadata_obj']['scenario']['track']}: "
+        f"{s['status']} | laps={s['current_lap']}/{s['total_laps']} | time={s['corrected_time']:.2f}s | "
+        f"DOO={s['cones_hit']} | OC={s['off_course_count']} | CL_RMSE={cl_s} | score={s['score']:.2f}"
+    )
+    return 0
+
+
 def _cmd_rl_bench(args: argparse.Namespace) -> int:
     report = bench_policy(
         model_path=args.model,
@@ -711,6 +737,21 @@ def register_cli(subparsers: argparse._SubParsersAction) -> None:  # type: ignor
     p_ev.add_argument("--dynamics", type=str, default="single-track-mf")
     p_ev.add_argument("--seed", type=int, default=7)
     p_ev.set_defaults(func=_cmd_rl_eval)
+
+    p_run = sub.add_parser("run", help="Run a trained RL policy on a single track YAML")
+    p_run.add_argument("--model", type=Path, required=True)
+    p_run.add_argument("--track", type=Path, required=True)
+    p_run.add_argument("--rules", type=Path, default=REPO_ROOT / "spec/examples/rules_fsg_2026.yaml")
+    p_run.add_argument("--profile", type=Path, default=REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+    p_run.add_argument("--out", type=Path, default=REPO_ROOT / "runs")
+    p_run.add_argument("--run-id", type=str, default=None)
+    p_run.add_argument("--stack-name", type=str, default="fsw-rl-ppo")
+    p_run.add_argument("--dynamics", type=str, default=None)
+    p_run.add_argument("--max-speed", type=float, default=14.5)
+    p_run.add_argument("--max-time", type=float, default=260.0)
+    p_run.add_argument("--seed", type=int, default=7)
+    p_run.add_argument("--record-lidar", action="store_true")
+    p_run.set_defaults(func=_cmd_rl_run)
 
     p_bn = sub.add_parser("bench", help="Benchmark a trained RL policy across all FSG disciplines")
     p_bn.add_argument("--model", type=Path, required=True)

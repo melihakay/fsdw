@@ -110,6 +110,21 @@ def test_filesystem_store_and_upgraded_web_views(tmp_path: Path) -> None:
         assert "<iframe" in live_html
         assert ":9876/proxy" in live_html
 
+        # 3b. Browsable Tracks gallery, detail, YAML download, and JSON API
+        st, tr_html = _get_text(f"{base}/tracks")
+        assert st == 200
+        assert "fsg-trackdrive-s11" in tr_html
+        assert "<svg" in tr_html
+        st, tr_detail = _get_text(f"{base}/tracks/fsg-trackdrive-s11")
+        assert st == 200
+        assert "FSG VALID" in tr_detail
+        st, tr_yaml = _get_text(f"{base}/tracks/fsg-trackdrive-s11/yaml")
+        assert st == 200
+        assert "fsg-trackdrive-s11" in tr_yaml
+        st, tr_json = _get_json(f"{base}/api/tracks")
+        assert st == 200
+        assert any(t["name"] == "fsg-trackdrive-s11" for t in tr_json)  # type: ignore[union-attr]
+
         # 4. Version Comparison HTML (with inline SVG) + JSON API
         st, cmp_html = _get_text(f"{base}/compare")
         assert st == 200

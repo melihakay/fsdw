@@ -55,16 +55,19 @@ def _find_track_yaml(track_name: str, run_dir: Path | None = None) -> dict[str, 
                         return yaml.safe_load(local_p.read_text(encoding="utf-8"))
                     except Exception:
                         pass
-    examples_dir = REPO_ROOT / "spec/examples"
-    if not examples_dir.exists():
-        return None
-    for p in sorted(examples_dir.glob("track_*.yaml")):
-        try:
-            raw = yaml.safe_load(p.read_text(encoding="utf-8"))
-            if raw.get("name") == track_name:
-                return raw
-        except Exception:
+    for search_dir, pattern in (
+        (REPO_ROOT / "tracks", "*.yaml"),
+        (REPO_ROOT / "spec/examples", "track_*.yaml"),
+    ):
+        if not search_dir.exists():
             continue
+        for p in sorted(search_dir.glob(pattern)):
+            try:
+                raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("name") == track_name:
+                    return raw
+            except Exception:
+                continue
     return None
 
 
