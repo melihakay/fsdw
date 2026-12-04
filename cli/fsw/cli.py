@@ -16,9 +16,34 @@ from fsw.sysid import open_loop_dynamics_check
 from fsw.web import create_server
 
 
+# Optional feature modules that contribute their own subcommands.
+# Each module exposes `register_cli(subparsers)`; registered sub-parsers set
+# `func=<callable(args) -> int>` via `set_defaults`, which `main` dispatches to.
+_PLUGIN_MODULES = (
+    "fsw.trackgen",
+    "fsw.simreal",
+    "fsw.platform.cli",
+    "fsw.rl",
+)
+
+
+def _register_plugins(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
+    import importlib
+
+    for mod_name in _PLUGIN_MODULES:
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        register = getattr(mod, "register_cli", None)
+        if register is not None:
+            register(sub)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fsw", description="FS Workbench CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    _register_plugins(sub)
 
     p_run = sub.add_parser("run", help="Execute a headless step-synced simulation run")
     p_run.add_argument(
@@ -46,6 +71,26 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--max-time", type=float, default=60.0, help="Maximum simulation time (s)")
     p_run.add_argument("--dynamics", type=str, default=None, help="Override dynamics backend")
     p_run.add_argument("--run-id", type=str, default=None, help="Explicit run ID")
+    p_run.add_argument("--record-lidar", action="store_true", help="Record 3D LiDAR, perception cones, and planned path")
+    p_run.add_argument(
+        "--recording-profile",
+        choices=["ci_minimal", "debug_compressed", "dataset_full"],
+        default=None,
+        help="Override vehicle profile recording_profile",
+    )
+    p_run.add_argument(
+        "--live-rerun",
+        nargs="?",
+        const="rerun+http://127.0.0.1:9876/proxy",
+        default=None,
+        help="Stream live 3D telemetry to Rerun gRPC proxy (default: rerun+http://127.0.0.1:9876/proxy)",
+    )
+    p_run.add_argument(
+        "--live-pace",
+        type=float,
+        default=0.0,
+        help="Optional per-step sleep (s) when --live-rerun is enabled (e.g. 0.03 for real-time viewing)",
+    )
 
     p_bench = sub.add_parser("bench", help="Run the multi-discipline FSG headless benchmark suite")
     p_bench.add_argument(
@@ -64,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--seed", type=int, default=7, help="Deterministic RNG seed")
     p_bench.add_argument("--dynamics", type=str, default=None, help="Override dynamics backend")
     p_bench.add_argument("--suite-id", type=str, default=None, help="Explicit suite ID")
+    p_bench.add_argument("--record-lidar", action="store_true", help="Record 3D LiDAR & perception cones in benchmark runs")
 
     p_eval = sub.add_parser("eval", help="Evaluate an existing recorded MCAP run")
     p_eval.add_argument("mcap", type=Path, help="Path to run.mcap or run directory")
@@ -99,12 +145,18 @@ def main(argv: list[str] | None = None) -> int:
     p_ui.add_argument("--host", type=str, default="127.0.0.1")
     p_ui.add_argument("--port", type=int, default=8080)
     p_ui.add_argument("--rerun-port", type=int, default=9090, help="Self-hosted Rerun web viewer port (0 to disable)")
+    p_ui.add_argument("--rerun-grpc-port", type=int, default=9876, help="Rerun live gRPC proxy port")
+    p_ui.add_argument("--store", choices=["fs", "platform"], default="fs", help="Run store backend")
 
     p_view = sub.add_parser("view", help="Export a run directory to Rerun .rrd")
     p_view.add_argument("run_dir", type=Path, help="Path to run directory containing run.mcap")
     p_view.add_argument("--out", type=Path, default=None, help="Output .rrd path")
 
     args = parser.parse_args(argv)
+
+    plugin_func = getattr(args, "func", None)
+    if plugin_func is not None:
+        return int(plugin_func(args) or 0)
 
     if args.cmd == "run":
         res = run_simulation(
@@ -118,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
             max_sim_time_s=args.max_time,
             run_id=args.run_id,
             dynamics_backend=args.dynamics,
+            recording_profile=args.recording_profile,
+            record_lidar=args.record_lidar,
+            live_rerun=args.live_rerun,
+            live_pace_s=args.live_pace,
         )
         s = res["summary"]
         print(f"Run ID:         {res['metadata_obj']['run_id']}")
@@ -140,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             dynamics_backend=args.dynamics,
             suite_id=args.suite_id,
+            record_lidar=args.record_lidar,
         )
         print(f"Benchmark Suite: {report['suite_id']} ({report['dynamics_backend']}, {report['rules']}, seed={report['seed']})")
         for d in report["disciplines"]:
@@ -200,20 +257,43 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ui":
+        from fsw.platform.store import create_store
+
+        store_obj = create_store(args.store, runs_dir=args.runs.resolve())
+        if args.store == "platform" and hasattr(store_obj, "init"):
+            store_obj.init()  # type: ignore[attr-defined]
+
         rerun_proc = None
         active_rerun_port = None
         if args.rerun_port > 0:
             try:
                 from fsw.rerun_viewer import start_rerun_web_viewer
 
-                rerun_proc = start_rerun_web_viewer(bind=args.host, port=args.rerun_port)
+                rerun_proc = start_rerun_web_viewer(
+                    bind=args.host, port=args.rerun_port, grpc_port=args.rerun_grpc_port
+                )
                 if rerun_proc is not None:
                     active_rerun_port = args.rerun_port
-                    print(f"Rerun Web Viewer listening on http://{args.host}:{args.rerun_port}", flush=True)
+                    print(
+                        f"Rerun Web Viewer listening on http://{args.host}:{args.rerun_port} "
+                        f"(gRPC proxy :{args.rerun_grpc_port})",
+                        flush=True,
+                    )
             except Exception:
                 pass
-        srv = create_server(args.runs.resolve(), host=args.host, port=args.port, rerun_port=active_rerun_port)
-        print(f"FS Workbench UI listening on http://{args.host}:{args.port} (runs={args.runs.resolve()})", flush=True)
+        srv = create_server(
+            args.runs.resolve(),
+            host=args.host,
+            port=args.port,
+            rerun_port=active_rerun_port,
+            rerun_grpc_port=args.rerun_grpc_port,
+            store=store_obj,
+        )
+        print(
+            f"FS Workbench UI listening on http://{args.host}:{args.port} "
+            f"(store={args.store}, runs={args.runs.resolve()})",
+            flush=True,
+        )
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

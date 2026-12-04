@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from fsw.runner import REPO_ROOT, _import_core, load_rules, load_track, load_vehicle_profile
+from fsw.trackgen import generate_track, track_dict_to_core
 
 try:
     import numpy as np
@@ -55,112 +56,12 @@ _BaseEnv = gym.Env if _HAS_GYM else _FallbackEnv  # type: ignore[misc]
 
 
 def _make_procedural_track(core: Any, seed: int, discipline: str = "trackdrive") -> Any:
-    """Deterministic procedural closed-loop FS circuit (~230-310 m, 3.5 m width, 4 m cones)."""
-    rng = random.Random(seed)
-    a = rng.uniform(38.0, 52.0)
-    b = rng.uniform(20.0, 30.0)
-    c2 = rng.uniform(-7.0, 7.0)
-    c3 = rng.uniform(-4.5, 4.5)
-
-    def curve(t: float) -> tuple[float, float]:
-        x = a * math.sin(t) + c2 * math.sin(2.0 * t)
-        y = b * (1.0 - math.cos(t)) + c3 * (1.0 - math.cos(3.0 * t)) * 0.5
-        return x, y
-
-    n_fine = 1000
-    pts = [curve(2.0 * math.pi * i / n_fine) for i in range(n_fine)]
-    s_cum = [0.0]
-    for i in range(1, n_fine + 1):
-        p0, p1 = pts[i - 1], pts[i % n_fine]
-        s_cum.append(s_cum[-1] + math.hypot(p1[0] - p0[0], p1[1] - p0[1]))
-    total_len = s_cum[-1]
-
-    def sample_s(sv: float) -> tuple[float, float]:
-        sm = sv % total_len
-        lo, hi = 0, n_fine
-        while lo + 1 < hi:
-            mid = (lo + hi) // 2
-            if s_cum[mid] <= sm:
-                lo = mid
-            else:
-                hi = mid
-        frac = (sm - s_cum[lo]) / max(1e-9, s_cum[hi] - s_cum[lo])
-        p0, p1 = pts[lo], pts[hi % n_fine]
-        return p0[0] + frac * (p1[0] - p0[0]), p0[1] + frac * (p1[1] - p0[1])
-
-    def tangent_s(sv: float) -> tuple[float, float]:
-        p0, p1 = sample_s(sv - 0.5), sample_s(sv + 0.5)
-        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-        L = max(1e-9, math.hypot(dx, dy))
-        return dx / L, dy / L
-
-    x0, y0 = sample_s(0.0)
-    tx0, ty0 = tangent_s(0.0)
-    yaw0 = math.atan2(ty0, tx0)
-    c0, s0 = math.cos(-yaw0), math.sin(-yaw0)
-
-    def world_pt_n(sv: float) -> tuple[float, float, float, float, float, float]:
-        px, py = sample_s(sv)
-        dx, dy = px - x0, py - y0
-        wx, wy = dx * c0 - dy * s0, dx * s0 + dy * c0
-        tx, ty = tangent_s(sv)
-        wtx, wty = tx * c0 - ty * s0, tx * s0 + ty * c0
-        return wx, wy, wtx, wty, -wty, wtx
-
-    t = core.Track()
-    t.name = f"procedural-{seed}"
-    t.discipline = discipline
-    t.closed_loop = True
-
-    n_cl = max(60, int(round(total_len / 1.5)))
-    cl = []
-    for i in range(n_cl):
-        wx, wy, *_ = world_pt_n(total_len * i / n_cl)
-        cl.append(core.Vec2(wx, wy))
-    t.centerline = cl
-
-    half_w = 1.75
-    cones = []
-    cid = 0
-    for ds in (-0.6, 0.6):
-        wx, wy, _, _, nx, ny = world_pt_n(ds)
-        for sign in (1.0, -1.0):
-            c = core.Cone()
-            c.id = cid
-            cid += 1
-            c.x = wx + sign * half_w * nx
-            c.y = wy + sign * half_w * ny
-            c.color = core.ConeColor.ORANGE_LARGE
-            cones.append(c)
-
-    s_pos = 4.0
-    while s_pos < total_len - 3.5:
-        wx, wy, _, _, nx, ny = world_pt_n(s_pos)
-        for sign, col in ((1.0, core.ConeColor.BLUE), (-1.0, core.ConeColor.YELLOW)):
-            c = core.Cone()
-            c.id = cid
-            cid += 1
-            c.x = wx + sign * half_w * nx
-            c.y = wy + sign * half_w * ny
-            c.color = col
-            cones.append(c)
-        s_pos += 4.0
-    t.cones = cones
-
-    sx, sy, stx, sty, _, _ = world_pt_n(total_len - 6.0)
-    sp = core.Pose6Dof()
-    sp.x = sx
-    sp.y = sy
-    sp.yaw = math.atan2(sty, stx)
-    t.start_pose = sp
-
-    tl = core.TimingLine()
-    tl.name = "start_finish"
-    tl.role = "start_finish"
-    tl.p1 = core.Vec2(0.0, -2.2)
-    tl.p2 = core.Vec2(0.0, 2.2)
-    t.timing_lines = [tl]
-    return t
+    """Deterministic procedural FSG-valid closed-loop circuit via `fsw.trackgen`."""
+    gen_disc = discipline if discipline in ("autocross", "trackdrive", "custom") else "trackdrive"
+    raw = generate_track(seed=seed, discipline=gen_disc)
+    track = track_dict_to_core(core, raw)
+    track.discipline = discipline
+    return track
 
 
 class FswGymEnv(_BaseEnv):

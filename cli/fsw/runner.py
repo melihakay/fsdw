@@ -5,11 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -181,6 +183,68 @@ def load_vehicle_profile(core: Any, path: Path) -> tuple[Any, Any, dict[str, Any
     return vp, sc, raw
 
 
+def _extract_lidar_compact(points: Any, ground_stride: int = 4) -> list[list[float]]:
+    """Keep all cone-hit returns plus every Nth ground return for compact MCAP/Rerun logging."""
+    out: list[list[float]] = []
+    g_idx = 0
+    for pt in points:
+        cid = int(pt.cone_id)
+        if cid >= 0:
+            out.append([
+                round(float(pt.x), 3),
+                round(float(pt.y), 3),
+                round(float(pt.z), 3),
+                round(float(pt.intensity), 1),
+                cid,
+            ])
+        else:
+            if g_idx % ground_stride == 0:
+                out.append([
+                    round(float(pt.x), 3),
+                    round(float(pt.y), 3),
+                    round(float(pt.z), 3),
+                    round(float(pt.intensity), 1),
+                    -1,
+                ])
+            g_idx += 1
+    return out
+
+
+def _extract_local_plan(
+    cl_pts: list[tuple[float, float]],
+    closed_loop: bool,
+    pose_x: float,
+    pose_y: float,
+    lookahead_m: float = 28.0,
+) -> list[list[float]]:
+    """Extract the upcoming lookahead slice of the centerline in world frame."""
+    n = len(cl_pts)
+    if n < 2:
+        return []
+    best_i = 0
+    best_d2 = float("inf")
+    for i, (cx, cy) in enumerate(cl_pts):
+        d2 = (cx - pose_x) ** 2 + (cy - pose_y) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_i = i
+    plan: list[list[float]] = [[round(cl_pts[best_i][0], 3), round(cl_pts[best_i][1], 3)]]
+    acc = 0.0
+    idx = best_i
+    steps = 0
+    while acc < lookahead_m and steps < n:
+        nxt = (idx + 1) % n if closed_loop else idx + 1
+        if nxt >= n:
+            break
+        dx = cl_pts[nxt][0] - cl_pts[idx][0]
+        dy = cl_pts[nxt][1] - cl_pts[idx][1]
+        acc += math.hypot(dx, dy)
+        plan.append([round(cl_pts[nxt][0], 3), round(cl_pts[nxt][1], 3)])
+        idx = nxt
+        steps += 1
+    return plan
+
+
 def run_simulation(
     track_path: Path,
     rules_path: Path,
@@ -192,6 +256,12 @@ def run_simulation(
     max_sim_time_s: float = 60.0,
     run_id: str | None = None,
     dynamics_backend: str | None = None,
+    recording_profile: str | None = None,
+    record_lidar: bool = False,
+    live_rerun: str | None = None,
+    live_pace_s: float = 0.0,
+    stack_name: str | None = None,
+    controller: Callable[[Any, Any], tuple[float, float]] | None = None,
 ) -> dict[str, Any]:
     core = _import_core()
 
@@ -199,6 +269,9 @@ def run_simulation(
     discipline = track_raw["discipline"]
     rules, rules_raw = load_rules(core, rules_path, discipline)
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
+
+    effective_recording = recording_profile or str(profile_raw["recording_profile"])
+    rich_recording = bool(record_lidar or effective_recording in ("debug_compressed", "dataset_full"))
 
     af = core.AutoFollowConfig()
     af.target_speed_m_s = float(target_speed)
@@ -211,7 +284,7 @@ def run_simulation(
     oc = core.OrchestratorConfig()
     oc.dynamics_backend = dynamics_backend or profile_raw["dynamics"]["backend"]
     oc.clock_mode = core.ClockMode.STEP_SYNCED
-    oc.drive_mode = core.DriveMode.AUTO_FOLLOW
+    oc.drive_mode = core.DriveMode.AUTONOMOUS if controller is not None else core.DriveMode.AUTO_FOLLOW
     oc.perception_mode = core.PerceptionMode.RAW
     oc.steering_delay_ms = float(profile_raw["actuation"]["steering_delay_ms"])
     oc.brake_delay_ms = float(profile_raw["actuation"]["brake_delay_ms"])
@@ -230,7 +303,23 @@ def run_simulation(
     metadata_path = run_dir / "metadata.json"
     report_path = run_dir / "report.html"
 
+    # Persist custom/procedural track YAML next to the run so Rerun 3D always renders cones
+    examples_dir = (REPO_ROOT / "spec/examples").resolve()
+    try:
+        in_examples = track_path.resolve().parent == examples_dir
+    except Exception:
+        in_examples = False
+    if not in_examples:
+        (run_dir / "track.yaml").write_text(track_path.read_text(encoding="utf-8"), encoding="utf-8")
+
     spec_version = (REPO_ROOT / "spec/VERSION").read_text(encoding="utf-8").strip()
+    cl_pts = [(float(p["x"]), float(p["y"])) for p in track_raw.get("centerline", [])]
+
+    live_logger = None
+    if live_rerun:
+        from fsw.rerun_viewer import RerunRunLogger
+
+        live_logger = RerunRunLogger(run_id=run_id, grpc_url=live_rerun, track_raw=track_raw)
 
     trajectory: list[tuple[float, float, float]] = []
     all_laps: list[dict[str, Any]] = []
@@ -254,83 +343,130 @@ def run_simulation(
         ch_race = writer.register_json_channel("/fsw/race/state", "fsw_msgs/RaceState")
         ch_events = writer.register_json_channel("/fsw/race/events", "fsw_msgs/RaceEvent")
         ch_laps = writer.register_json_channel("/fsw/race/laps", "fsw_msgs/LapResult")
+        ch_lidar = ch_perc = ch_plan = ch_gt_cones = None
+        if rich_recording:
+            ch_lidar = writer.register_json_channel("/fsw/sensors/lidar_main/points", "sensor_msgs/PointCloud2")
+            ch_perc = writer.register_json_channel("/fsw/perception/cones", "fsw_msgs/ConeArray")
+            ch_plan = writer.register_json_channel("/fsw/planning/path", "nav_msgs/Path")
+            ch_gt_cones = writer.register_json_channel("/fsw/ground_truth/cones", "fsw_msgs/ConeArray")
 
         max_steps = int(round(max_sim_time_s / oc.control_dt_s))
         last_step = None
+        last_cones_hit = -1
         for seq in range(max_steps):
-            step_out = orch.step()
+            if controller is not None:
+                steer, accel = controller(orch, last_step)
+                cmd = core.ControlCommand()
+                cmd.stamp = orch.sim_time()
+                cmd.longitudinal_mode = core.LongitudinalMode.ACCELERATION
+                cmd.steering_angle = float(steer)
+                cmd.acceleration = float(accel)
+                step_out = orch.step(cmd)
+            else:
+                step_out = orch.step()
             last_step = step_out
             t_ns = int(round(step_out.sim_time * 1e9))
 
             gt = step_out.ground_truth
             trajectory.append((gt.pose.x, gt.pose.y, gt.vx))
 
-            writer.write_json_message(
-                ch_gt_odom,
-                t_ns,
-                {
-                    "time": step_out.sim_time,
-                    "x": gt.pose.x,
-                    "y": gt.pose.y,
-                    "z": gt.pose.z,
-                    "roll": gt.pose.roll,
-                    "pitch": gt.pose.pitch,
-                    "yaw": gt.pose.yaw,
-                    "vx": gt.vx,
-                    "vy": gt.vy,
-                    "yaw_rate": gt.yaw_rate,
-                },
-                sequence=seq,
-            )
-            writer.write_json_message(
-                ch_cmd,
-                t_ns,
-                {
-                    "stamp": step_out.applied_command.stamp,
-                    "steering_angle": step_out.applied_command.steering_angle,
-                    "acceleration": step_out.applied_command.acceleration,
-                },
-                sequence=seq,
-            )
-            writer.write_json_message(
-                ch_wheels,
-                t_ns,
-                {
-                    "fl": gt.wheels.fl_rad_s,
-                    "fr": gt.wheels.fr_rad_s,
-                    "rl": gt.wheels.rl_rad_s,
-                    "rr": gt.wheels.rr_rad_s,
-                },
-                sequence=seq,
-            )
-            writer.write_json_message(
-                ch_imu,
-                t_ns,
-                {
-                    "ax": step_out.imu.linear_acceleration.x,
-                    "ay": step_out.imu.linear_acceleration.y,
-                    "az": step_out.imu.linear_acceleration.z,
-                    "gx": step_out.imu.angular_velocity.x,
-                    "gy": step_out.imu.angular_velocity.y,
-                    "gz": step_out.imu.angular_velocity.z,
-                },
-                sequence=seq,
-            )
-            writer.write_json_message(
-                ch_race,
-                t_ns,
-                {
-                    "status": step_out.race.status.name,
-                    "as_state": step_out.race.as_state.name,
-                    "current_lap": step_out.race.current_lap,
-                    "elapsed_time": step_out.race.elapsed_time,
-                    "cones_hit": step_out.race.cones_hit,
-                    "off_course_count": step_out.race.off_course_count,
-                    "penalty_time": step_out.race.penalty_time,
-                    "progress": step_out.race.progress,
-                },
-                sequence=seq,
-            )
+            odom_msg = {
+                "time": step_out.sim_time,
+                "x": gt.pose.x,
+                "y": gt.pose.y,
+                "z": gt.pose.z,
+                "roll": gt.pose.roll,
+                "pitch": gt.pose.pitch,
+                "yaw": gt.pose.yaw,
+                "vx": gt.vx,
+                "vy": gt.vy,
+                "yaw_rate": gt.yaw_rate,
+            }
+            cmd_msg = {
+                "stamp": step_out.applied_command.stamp,
+                "steering_angle": step_out.applied_command.steering_angle,
+                "acceleration": step_out.applied_command.acceleration,
+            }
+            wheels_msg = {
+                "fl": gt.wheels.fl_rad_s,
+                "fr": gt.wheels.fr_rad_s,
+                "rl": gt.wheels.rl_rad_s,
+                "rr": gt.wheels.rr_rad_s,
+            }
+            imu_msg = {
+                "ax": step_out.imu.linear_acceleration.x,
+                "ay": step_out.imu.linear_acceleration.y,
+                "az": step_out.imu.linear_acceleration.z,
+                "gx": step_out.imu.angular_velocity.x,
+                "gy": step_out.imu.angular_velocity.y,
+                "gz": step_out.imu.angular_velocity.z,
+            }
+            race_msg = {
+                "status": step_out.race.status.name,
+                "as_state": step_out.race.as_state.name,
+                "current_lap": step_out.race.current_lap,
+                "elapsed_time": step_out.race.elapsed_time,
+                "cones_hit": step_out.race.cones_hit,
+                "off_course_count": step_out.race.off_course_count,
+                "penalty_time": step_out.race.penalty_time,
+                "progress": step_out.race.progress,
+            }
+
+            writer.write_json_message(ch_gt_odom, t_ns, odom_msg, sequence=seq)
+            writer.write_json_message(ch_cmd, t_ns, cmd_msg, sequence=seq)
+            writer.write_json_message(ch_wheels, t_ns, wheels_msg, sequence=seq)
+            writer.write_json_message(ch_imu, t_ns, imu_msg, sequence=seq)
+            writer.write_json_message(ch_race, t_ns, race_msg, sequence=seq)
+
+            lidar_compact = None
+            det_cones_list = None
+            plan_pts = None
+            if rich_recording or live_logger is not None:
+                lidar_compact = _extract_lidar_compact(orch.lidar_points())
+                det_cones_list = [
+                    {
+                        "id": int(c.id),
+                        "x": round(float(c.x), 3),
+                        "y": round(float(c.y), 3),
+                        "z": round(float(c.z), 3),
+                        "color": _color_to_str(core, c.color),
+                        "confidence": round(float(c.confidence), 3),
+                    }
+                    for c in step_out.mock_cones
+                ]
+                plan_pts = _extract_local_plan(cl_pts, bool(track.closed_loop), gt.pose.x, gt.pose.y)
+
+            if rich_recording and ch_lidar is not None and ch_perc is not None and ch_plan is not None and ch_gt_cones is not None:
+                writer.write_json_message(ch_lidar, t_ns, {"pts": lidar_compact or []}, sequence=seq)
+                writer.write_json_message(ch_perc, t_ns, {"cones": det_cones_list or []}, sequence=seq)
+                writer.write_json_message(ch_plan, t_ns, {"points": plan_pts or []}, sequence=seq)
+                if step_out.race.cones_hit != last_cones_hit:
+                    last_cones_hit = int(step_out.race.cones_hit)
+                    gt_cone_list = [
+                        {
+                            "id": int(c.id),
+                            "x": round(float(c.x), 3),
+                            "y": round(float(c.y), 3),
+                            "color": _color_to_str(core, c.color),
+                            "knocked_over": bool(c.knocked_over),
+                        }
+                        for c in orch.live_cones()
+                    ]
+                    writer.write_json_message(ch_gt_cones, t_ns, {"cones": gt_cone_list}, sequence=seq)
+
+            if live_logger is not None:
+                live_logger.set_time(step_out.sim_time)
+                live_logger.log_odometry(odom_msg)
+                live_logger.log_control(cmd_msg)
+                live_logger.log_wheels(wheels_msg)
+                live_logger.log_imu(imu_msg)
+                live_logger.log_race_state(race_msg)
+                if lidar_compact:
+                    live_logger.log_lidar_points(lidar_compact)
+                if det_cones_list is not None:
+                    live_logger.log_perception_cones(det_cones_list, gt.pose.x, gt.pose.y, gt.pose.yaw)
+                if plan_pts:
+                    live_logger.log_planned_path(plan_pts)
 
             for ev in step_out.new_events:
                 ev_dict = {
@@ -344,6 +480,9 @@ def run_simulation(
                 }
                 all_events.append(ev_dict)
                 writer.write_json_message(ch_events, int(round(ev.time * 1e9)), ev_dict)
+                if live_logger is not None:
+                    live_logger.set_time(ev.time)
+                    live_logger.log_event(ev_dict)
 
             for lap in step_out.new_laps:
                 lap_dict = {
@@ -358,8 +497,14 @@ def run_simulation(
                 all_laps.append(lap_dict)
                 writer.write_json_message(ch_laps, t_ns, lap_dict)
 
+            if live_logger is not None and live_pace_s > 0.0:
+                time.sleep(live_pace_s)
+
             if orch.is_done():
                 break
+
+    if live_logger is not None:
+        live_logger.flush()
 
     mcap_sha256 = hashlib.sha256(mcap_path.read_bytes()).hexdigest()
     final_race = orch.race_summary()
@@ -387,13 +532,13 @@ def run_simulation(
         "loop": "sil",
         "clock": "step_synced",
         "ros_distro": profile_raw["ros_distro"],
-        "drive_mode": "auto_follow",
+        "drive_mode": "autonomous" if controller is not None else "auto_follow",
         "perception_mode": "raw",
         "ecu": profile_raw["ecu"]["mode"],
-        "recording": profile_raw["recording_profile"],
+        "recording": effective_recording,
         "camera_transport": "none",
         "stack": {
-            "name": "fsw-auto-follow",
+            "name": stack_name or "fsw-auto-follow",
             "git_sha": _git_sha(),
         },
         "vehicle_profile": {
@@ -427,7 +572,6 @@ def run_simulation(
     }
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
-    cl_pts = [(float(p["x"]), float(p["y"])) for p in track_raw.get("centerline", [])]
     metrics = evaluate_mcap_run(mcap_path, centerline=cl_pts, closed_loop=bool(track.closed_loop))
     metrics_path = run_dir / "metrics.json"
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")

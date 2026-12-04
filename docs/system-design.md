@@ -49,11 +49,26 @@ The workbench builds and tests its simulator images and `fsw_msgs` for both Jazz
 
 Hardware-in-the-loop stops at compute-in-the-loop: the team's real computer runs its stack against the simulator over Ethernet. Over CAN, the simulator can emulate the team's vehicle ECU (see CAN and ECU emulation). Sensor HIL is out of scope.
 
+For detailed rationale on each major architectural choice, see the [Architecture Decision Records (ADRs)](adr/README.md).
+
 ## System architecture
 
-The workbench has four layers: platform services, the simulation, one ROS 2 interface, and the team stack running in simulation or on the car.
+The workbench has four layers: platform services, the simulation, one ROS 2 interface, and the team stack running in simulation or on the car. See [Architecture & Mermaid Diagrams](architecture.md) for sequence, state, data-pipeline, Sim-vs-Real, RL, and deployment diagrams.
 
-&#91;embedded content: system architecture · platform, simulation, interface, stack and car\]
+```mermaid
+flowchart TB
+    Platform["Platform Services (CLI, Web UI, Rerun WASM + gRPC, Postgres, SeaweedFS S3, Worker)"]
+    Sim["Headless C++20 Simulation Core (Orchestrator, Open-Car-Dynamics, Race Control, 3D LiDAR, IMU/GNSS)"]
+    Iface["Canonical ROS 2 /fsw Interface (fsw_msgs — Jazzy or Humble) & Official zstd MCAP"]
+    Stack["Team / Reference / RL Autonomy Stack (SIL or CIL)"]
+    Car["Real Formula Student Vehicle (Remapped to /fsw/*)"]
+
+    Platform --> Sim
+    Sim --> Iface
+    Iface <--> Stack
+    Car -->|"fsw upload"| Iface
+    Iface --> Platform
+```
 
 The platform starts simulation jobs and stores every recording. The team stack sees only the /fsw topic interface (Jazzy or Humble), so the same image runs against the simulator or on the real car, and both paths produce MCAP runs in one format.
 
@@ -372,7 +387,13 @@ Until a Jetson is connected, per-node latencies measured once on the device can 
 
 On login, a team sees its latest car runs and sim runs side by side, with benchmark scores per stack version below.
 
-&#91;embedded content: home page mock-up · grey bars are placeholder values\]
+```mermaid
+flowchart LR
+    Home["Home (Latest Sim & Car Runs + Live Rerun)"] --> RunDetail["Run Detail (Metrics + Embedded Rerun 3D)"]
+    Home --> Compare["Version Comparison (Regression Charts)"]
+    Home --> Benchmarks["Benchmarks (Discipline Leaderboard)"]
+    Home --> SimReal["Sim vs Real (Twin & Replay Deltas)"]
+```
 
 Ground truth exists only for sim runs; car runs are scored on lap times, penalties and consistency metrics.
 
@@ -671,7 +692,17 @@ Sources: [CARLA UE5 quick start requirements](https://carla-ue5.readthedocs.io/e
 
 Work starts with a frozen interface and a headless core that needs no CARLA; services, rendering and hardware come only when they have runs to serve. Phases 4 and 5 depend only on phase 1, so they can start in parallel if contributors are available.
 
-&#91;embedded content: roadmap · 6 phases, each with a proposed exit gate\]
+See [Current Status & Next Steps](status-and-roadmap.md) for the live tracker of completed milestones, in-progress work, and explicitly deferred items.
+
+```mermaid
+flowchart LR
+    P0["0 · Foundations (Done)"] --> P1["1 · Headless Core (Done)"]
+    P1 --> P2["2 · Cameras & Assets (Deferred)"]
+    P1 --> P3["3 · Car Runs & Platform (In Progress)"]
+    P1 --> P4["4 · Gymnasium RL (In Progress)"]
+    P1 --> P5["5 · Jetson & CAN (Deferred)"]
+    P3 --> P6["6 · Community Benchmark (Future)"]
+```
 
 | Phase | Work packages | Exit gate |
 | --- | --- | --- |
@@ -685,11 +716,11 @@ Work starts with a frozen interface and a headless core that needs no CARLA; ser
 
 **First steps**
 
-- [ ] Run the CARLA tick benchmark on the dev machine and record the numbers.
+- [ ] Run the CARLA tick benchmark on the dev machine and record the numbers (deferred until RAM/disk upgrade).
 - [ ] Upgrade the dev machine to 32 GB RAM.
-- [ ] Draft `fsw_msgs` v1 and the vehicle profile schema.
+- [x] Draft `fsw_msgs` v1 and the vehicle profile schema.
 - [ ] Contact one or two partner FS teams to co-review the spec.
-- [ ] Create the repository skeleton with CI and base images.
+- [x] Create the repository skeleton with CI and base images.
 
 ## Risks and open questions
 

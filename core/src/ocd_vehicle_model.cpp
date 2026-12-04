@@ -101,6 +101,21 @@ class OpenCarDynamicsModel final : public IVehicleModel {
       fx_cmd = 0.0;
     }
 
+    // RWD rear-axle traction control: keep rear slip realistic (~12%) while preserving
+    // genuine RWD dynamics (front wheels roll freely, rear axle driven through LSD).
+    if (fx_cmd > 0.0) {
+      const double inv_r = 1.0 / std::max(0.05, p_.wheel_radius_m);
+      const double w_free = std::max(0.0, state_.vx) * inv_r;
+      const double w_rear_max = std::max(state_.wheels.rl_rad_s, state_.wheels.rr_rad_s);
+      const double w_cap = std::max(w_free * 1.15, w_free + 4.0);
+      const double w_soft = std::max(w_free * 1.08, w_free + 2.0);
+      if (w_rear_max >= w_cap) {
+        fx_cmd = 0.0;
+      } else if (w_rear_max > w_soft && w_cap > w_soft) {
+        fx_cmd *= clamp((w_cap - w_rear_max) / (w_cap - w_soft), 0.0, 1.0);
+      }
+    }
+
     model_.set_drivetrain_input(fx_cmd);
     model_.step();
     sim_time_ += dt;
@@ -194,12 +209,15 @@ class OpenCarDynamicsModel final : public IVehicleModel {
       set_if_exists(pm, base + ".longitudinal.E", 0.5);
     }
 
-    // Drivetrain & steering actuator
+    // Drivetrain & steering actuator (RWD with limited-slip differential)
     set_if_exists(pm, "drivetrain.wheel_radius_m", p_.wheel_radius_m);
     set_if_exists(pm, "drivetrain.I_wheel_front_kgm2", 0.25);
     set_if_exists(pm, "drivetrain.I_wheel_rear_kgm2", 0.30);
-    set_if_exists(pm, "drivetrain.brake_bias_front", 0.60);
+    set_if_exists(pm, "drivetrain.brake_bias_front", 0.65);
     set_if_exists(pm, "drivetrain.transmission_ratio", 3.5);
+    set_if_exists(pm, "drivetrain.LSD_preload", 15.0);
+    set_if_exists(pm, "drivetrain.LSD_lock_drive", 0.45);
+    set_if_exists(pm, "drivetrain.LSD_lock_coast", 0.25);
     set_if_exists(pm, "steering_actuator.T_PT1", 0.03);
     set_if_exists(pm, "steering_actuator.angle_max_rad", p_.max_steering_angle_rad);
     set_if_exists(pm, "steering_actuator.angle_rate_max_radps", p_.max_steering_rate_rad_s);

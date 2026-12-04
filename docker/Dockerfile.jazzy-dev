@@ -26,6 +26,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip3 install --break-system-packages --no-cache-dir --ignore-installed psutil \
     "mcap>=1.1.1" "zstandard>=0.21" "rerun-sdk>=0.40"
 
+# Phase 4 RL (CPU-only PyTorch wheel keeps the image small; MLP policies train faster on CPU)
+RUN pip3 install --break-system-packages --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu torch \
+    && pip3 install --break-system-packages --no-cache-dir \
+    "gymnasium>=1.0" "stable-baselines3>=2.4"
+
+# Standard ROS 2 CDR MCAP channels + Phase 3 platform clients (Postgres, S3/SeaweedFS)
+RUN pip3 install --break-system-packages --no-cache-dir \
+    "mcap-ros2-support>=0.5" "psycopg[binary]>=3.2" "boto3>=1.34"
+
 WORKDIR /ws
 
 # Cap build parallelism by default for 16 GB RAM dev hosts.

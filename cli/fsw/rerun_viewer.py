@@ -1,12 +1,11 @@
-"""Rerun 3D visualization exporter and self-hosted web viewer helper (`fsw view` / `fsw ui`).
+"""Rerun 3D visualization exporter, live gRPC streamer, and self-hosted web viewer helper.
 
-Exports any FS Workbench run directory (`run.mcap` + `metadata.json`) to a Rerun `.rrd`
-recording with:
-  - Exact FSG-sized 3D colored cones (blue, yellow, small/large orange) & centerline
-  - 6-DOF vehicle chassis transform & growing trajectory strip
-  - Synchronized telemetry plots (speed, steering, accel, yaw rate, IMU, wheel speeds)
-  - Discrete race & penalty events as TextLog
-  - Default multi-panel Rerun Blueprint (3D view + telemetry time-series + events)
+Supports both:
+  - Offline export (`fsw view` / `fsw ui` lazy `/runs/{id}/run.rrd`): converts any run
+    directory (`run.mcap` + `metadata.json`) into a rich 3D `.rrd` recording.
+  - Live streaming (`fsw run --live-rerun`): streams 3D track, 6-DOF vehicle, raw LiDAR
+    point clouds, TP/FP/FN cone detections, planned path, and telemetry over gRPC directly
+    to a running Rerun web viewer (`rerun+http://<host>:9876/proxy`).
 """
 
 from __future__ import annotations
@@ -22,7 +21,16 @@ from typing import Any
 import yaml
 
 from fsw.mcap_reader import McapReader
+from fsw.metrics import hungarian_assignment
 from fsw.runner import REPO_ROOT
+
+
+_CONE_COLORS_RGB: dict[str, tuple[list[int], list[float]]] = {
+    "blue": ([37, 99, 235], [0.114, 0.114, 0.1625]),
+    "yellow": ([234, 179, 8], [0.114, 0.114, 0.1625]),
+    "orange_small": ([249, 115, 22], [0.114, 0.114, 0.1625]),
+    "orange_large": ([220, 38, 38], [0.1425, 0.1425, 0.2525]),
+}
 
 
 def _euler_to_quat_xyzw(roll: float, pitch: float, yaw: float) -> list[float]:
@@ -37,11 +45,20 @@ def _euler_to_quat_xyzw(roll: float, pitch: float, yaw: float) -> list[float]:
     ]
 
 
-def _find_track_yaml(track_name: str) -> dict[str, Any] | None:
+def _find_track_yaml(track_name: str, run_dir: Path | None = None) -> dict[str, Any] | None:
+    if run_dir is not None:
+        for base in (run_dir, run_dir.parent):
+            for local_name in ("track.yaml", "twin_track.yaml"):
+                local_p = base / local_name
+                if local_p.exists():
+                    try:
+                        return yaml.safe_load(local_p.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
     examples_dir = REPO_ROOT / "spec/examples"
     if not examples_dir.exists():
         return None
-    for p in examples_dir.glob("track_*.yaml"):
+    for p in sorted(examples_dir.glob("track_*.yaml")):
         try:
             raw = yaml.safe_load(p.read_text(encoding="utf-8"))
             if raw.get("name") == track_name:
@@ -51,73 +68,186 @@ def _find_track_yaml(track_name: str) -> dict[str, Any] | None:
     return None
 
 
-def export_run_to_rrd(run_dir: Path, out_rrd: Path | None = None) -> Path:
-    """Convert a recorded FS Workbench run directory into a rich 3D Rerun `.rrd` file."""
-    import rerun as rr
+def default_fsw_blueprint() -> Any:
+    """Standard Formula Student multi-panel Rerun Blueprint."""
     import rerun.blueprint as rrb
 
-    run_dir = Path(run_dir).resolve()
-    mcap_path = run_dir / "run.mcap"
-    meta_path = run_dir / "metadata.json"
-    if not mcap_path.exists():
-        raise FileNotFoundError(f"Missing MCAP file: {mcap_path}")
-
-    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-    run_id = str(meta.get("run_id", run_dir.name))
-    track_name = str(meta.get("scenario", {}).get("track", ""))
-    rrd_path = Path(out_rrd) if out_rrd is not None else (run_dir / "run.rrd")
-
-    reader = McapReader(mcap_path)
-    by_topic = reader.read_by_topic(log_time_order=True)
-
-    rec = rr.RecordingStream(application_id="fs_workbench", recording_id=run_id)
-    rec.save(str(rrd_path))
-
-    # Default multi-panel blueprint: 3D Track on left, Telemetry + Events on right
-    blueprint = rrb.Blueprint(
+    return rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Spatial3DView(name="3D Track & Vehicle", origin="/world"),
+            rrb.Spatial3DView(name="3D Track, LiDAR & Cones", origin="/world"),
             rrb.Vertical(
                 rrb.TimeSeriesView(name="Speed & Accel", origin="/telemetry/motion"),
                 rrb.TimeSeriesView(name="Steering & Yaw Rate", origin="/telemetry/lateral"),
+                rrb.TimeSeriesView(name="Wheel Speeds (rad/s)", origin="/telemetry/wheels"),
                 rrb.TextLogView(name="Race Events", origin="/race/events"),
-                row_shares=[2, 2, 1],
+                row_shares=[2, 2, 2, 1],
             ),
             column_shares=[3, 2],
         ),
         collapse_panels=True,
     )
-    rec.send_blueprint(blueprint)
 
-    # Coordinate frame: REP-103 Right-Handed Z-up
-    rec.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
 
-    # Static track geometry (cones & centerline)
-    track_raw = _find_track_yaml(track_name)
-    if track_raw:
+def _match_detections_world(
+    det_local: list[dict[str, Any]],
+    gt_world: list[dict[str, Any]],
+    pose_x: float,
+    pose_y: float,
+    pose_yaw: float,
+    gate_m: float = 1.0,
+    fov_range_m: float = 20.0,
+) -> tuple[list[list[float]], list[list[float]], list[list[float]], list[list[list[float]]]]:
+    """Transform base_link detections to world frame and classify TP / FP / FN via Hungarian match."""
+    cos_y, sin_y = math.cos(pose_yaw), math.sin(pose_yaw)
+    det_world: list[dict[str, Any]] = []
+    for d in det_local:
+        lx, ly = float(d["x"]), float(d["y"])
+        wx = pose_x + lx * cos_y - ly * sin_y
+        wy = pose_y + lx * sin_y + ly * cos_y
+        det_world.append({"x": wx, "y": wy, "color": str(d.get("color", "unknown"))})
+
+    # Visible GT cones ahead of vehicle within FOV range
+    inv_cos, inv_sin = math.cos(-pose_yaw), math.sin(-pose_yaw)
+    gt_visible: list[dict[str, Any]] = []
+    for g in gt_world:
+        dx, dy = float(g["x"]) - pose_x, float(g["y"]) - pose_y
+        lx = dx * inv_cos - dy * inv_sin
+        ly = dx * inv_sin + dy * inv_cos
+        if lx >= 0.0 and math.hypot(lx, ly) <= fov_range_m:
+            gt_visible.append(g)
+
+    tp_pts: list[list[float]] = []
+    fp_pts: list[list[float]] = []
+    fn_pts: list[list[float]] = []
+    match_lines: list[list[list[float]]] = []
+
+    if not det_world and not gt_visible:
+        return tp_pts, fp_pts, fn_pts, match_lines
+
+    if not det_world:
+        for g in gt_visible:
+            fn_pts.append([float(g["x"]), float(g["y"]), 0.42])
+        return tp_pts, fp_pts, fn_pts, match_lines
+
+    if not gt_visible:
+        for d in det_world:
+            fp_pts.append([d["x"], d["y"], 0.45])
+        return tp_pts, fp_pts, fn_pts, match_lines
+
+    cost = [
+        [math.hypot(d["x"] - float(g["x"]), d["y"] - float(g["y"])) for g in gt_visible]
+        for d in det_world
+    ]
+    pairs = hungarian_assignment(cost)
+    matched_d: set[int] = set()
+    matched_g: set[int] = set()
+
+    for di, gi in pairs:
+        if cost[di][gi] <= gate_m:
+            matched_d.add(di)
+            matched_g.add(gi)
+            d, g = det_world[di], gt_visible[gi]
+            match_lines.append([[d["x"], d["y"], 0.45], [float(g["x"]), float(g["y"]), 0.35]])
+            if d["color"] == str(g.get("color", "")):
+                tp_pts.append([d["x"], d["y"], 0.45])
+            else:
+                fp_pts.append([d["x"], d["y"], 0.45])
+                fn_pts.append([float(g["x"]), float(g["y"]), 0.42])
+
+    for di, d in enumerate(det_world):
+        if di not in matched_d:
+            fp_pts.append([d["x"], d["y"], 0.45])
+    for gi, g in enumerate(gt_visible):
+        if gi not in matched_g:
+            fn_pts.append([float(g["x"]), float(g["y"]), 0.42])
+
+    return tp_pts, fp_pts, fn_pts, match_lines
+
+
+class RerunRunLogger:
+    """Shared Rerun logger supporting both offline `.rrd` export and live gRPC streaming."""
+
+    def __init__(
+        self,
+        run_id: str,
+        *,
+        rrd_path: Path | None = None,
+        grpc_url: str | None = None,
+        track_raw: dict[str, Any] | None = None,
+    ) -> None:
+        import rerun as rr
+
+        self._rr = rr
+        self.run_id = run_id
+        self._traj_pts: list[list[float]] = []
+        self._gt_cones: list[dict[str, Any]] = []
+
+        self._rec = rr.RecordingStream(application_id="fs_workbench", recording_id=run_id)
+        blueprint = default_fsw_blueprint()
+        if rrd_path is not None:
+            self._rec.save(str(rrd_path), default_blueprint=blueprint)
+        elif grpc_url is not None:
+            self._rec.connect_grpc(grpc_url, default_blueprint=blueprint)
+        else:
+            raise ValueError("Provide either rrd_path or grpc_url")
+        self._rec.send_blueprint(blueprint)
+
+        # REP-103 Right-Handed Z-up
+        self._rec.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+
+        if track_raw:
+            self.log_static_track(track_raw)
+
+        # Static Formula Student car chassis box in vehicle base_link frame (rear axle at origin)
+        self._rec.log(
+            "world/vehicle/chassis",
+            rr.Boxes3D(
+                centers=[[0.90, 0.0, 0.42]],
+                half_sizes=[[1.45, 0.55, 0.28]],
+                colors=[[56, 189, 248]],
+                fill_mode="solid",
+                labels=[run_id],
+            ),
+            static=True,
+        )
+        self._rec.log(
+            "world/vehicle/wheels",
+            rr.Boxes3D(
+                centers=[
+                    [1.55, 0.62, 0.203],
+                    [1.55, -0.62, 0.203],
+                    [0.0, 0.62, 0.203],
+                    [0.0, -0.62, 0.203],
+                ],
+                half_sizes=[[0.203, 0.11, 0.203]] * 4,
+                colors=[[30, 41, 59]] * 4,
+                fill_mode="solid",
+            ),
+            static=True,
+        )
+
+    def log_static_track(self, track_raw: dict[str, Any]) -> None:
+        rr = self._rr
         by_color: dict[str, list[tuple[float, float]]] = {
             "blue": [],
             "yellow": [],
             "orange_small": [],
             "orange_large": [],
         }
+        self._gt_cones = []
         for c in track_raw.get("cones", []):
             col = str(c.get("color", "blue"))
-            by_color.setdefault(col, []).append((float(c["x"]), float(c["y"])))
+            x, y = float(c["x"]), float(c["y"])
+            by_color.setdefault(col, []).append((x, y))
+            self._gt_cones.append({"x": x, "y": y, "color": col})
 
-        color_styles = {
-            "blue": ([37, 99, 235], [0.114, 0.114, 0.1625]),
-            "yellow": ([234, 179, 8], [0.114, 0.114, 0.1625]),
-            "orange_small": ([249, 115, 22], [0.114, 0.114, 0.1625]),
-            "orange_large": ([220, 38, 38], [0.1425, 0.1425, 0.2525]),
-        }
         for col, pts in by_color.items():
             if not pts:
                 continue
-            rgb, half = color_styles.get(col, ([180, 180, 180], [0.114, 0.114, 0.1625]))
+            rgb, half = _CONE_COLORS_RGB.get(col, ([180, 180, 180], [0.114, 0.114, 0.1625]))
             centers = [[x, y, half[2]] for x, y in pts]
             half_sizes = [half for _ in pts]
-            rec.log(
+            self._rec.log(
                 f"world/track/cones/{col}",
                 rr.Boxes3D(
                     centers=centers,
@@ -133,89 +263,262 @@ def export_run_to_rrd(run_dir: Path, out_rrd: Path | None = None) -> Path:
             strip = [[float(p["x"]), float(p["y"]), 0.02] for p in cl]
             if track_raw.get("closed_loop"):
                 strip.append(strip[0])
-            rec.log(
+            self._rec.log(
                 "world/track/centerline",
                 rr.LineStrips3D([strip], colors=[[100, 116, 139]], radii=[0.04]),
                 static=True,
             )
 
-    # Static Formula Student car chassis box in vehicle base_link frame (rear axle at origin)
-    rec.log(
-        "world/vehicle/chassis",
-        rr.Boxes3D(
-            centers=[[0.90, 0.0, 0.42]],
-            half_sizes=[[1.45, 0.70, 0.35]],
-            colors=[[56, 189, 248]],
-            fill_mode="solid",
-            labels=[run_id],
-        ),
-        static=True,
-    )
+    def set_time(self, sim_time_s: float) -> None:
+        self._rec.set_time("sim_time", duration=float(sim_time_s))
 
-    # Log ground-truth 6-DOF pose, growing trajectory, and speed/yaw-rate scalars
-    traj_pts: list[list[float]] = []
-    for t_ns, p in by_topic.get("/fsw/ground_truth/odometry", []):
-        t_s = float(p.get("time", t_ns * 1e-9))
-        rec.set_time("sim_time", duration=t_s)
+    def log_odometry(self, p: dict[str, Any]) -> None:
+        rr = self._rr
         x, y, z = float(p["x"]), float(p["y"]), float(p.get("z", 0.0))
         roll = float(p.get("roll", 0.0))
         pitch = float(p.get("pitch", 0.0))
         yaw = float(p.get("yaw", 0.0))
 
-        rec.log(
+        self._rec.log(
             "world/vehicle",
             rr.Transform3D(
                 translation=[x, y, z],
                 quaternion=rr.Quaternion(xyzw=_euler_to_quat_xyzw(roll, pitch, yaw)),
             ),
         )
-        traj_pts.append([x, y, z + 0.08])
-        if len(traj_pts) >= 2:
-            rec.log(
+        self._traj_pts.append([x, y, z + 0.08])
+        if len(self._traj_pts) >= 2:
+            self._rec.log(
                 "world/trajectory",
-                rr.LineStrips3D([traj_pts], colors=[[56, 189, 248]], radii=[0.08]),
+                rr.LineStrips3D([self._traj_pts], colors=[[56, 189, 248]], radii=[0.08]),
             )
 
-        rec.log("telemetry/motion/speed_mps", rr.Scalars(float(p.get("vx", 0.0))))
-        rec.log("telemetry/lateral/yaw_rate_rads", rr.Scalars(float(p.get("yaw_rate", 0.0))))
+        self._rec.log("telemetry/motion/speed_mps", rr.Scalars(float(p.get("vx", 0.0))))
+        self._rec.log("telemetry/lateral/yaw_rate_rads", rr.Scalars(float(p.get("yaw_rate", 0.0))))
 
-    for t_ns, p in by_topic.get("/fsw/control/command", []):
-        rec.set_time("sim_time", duration=t_ns * 1e-9)
-        rec.log("telemetry/lateral/steering_rad", rr.Scalars(float(p.get("steering_angle", 0.0))))
-        rec.log("telemetry/motion/accel_cmd_mps2", rr.Scalars(float(p.get("acceleration", 0.0))))
+    def log_control(self, p: dict[str, Any]) -> None:
+        rr = self._rr
+        self._rec.log("telemetry/lateral/steering_rad", rr.Scalars(float(p.get("steering_angle", 0.0))))
+        self._rec.log("telemetry/motion/accel_cmd_mps2", rr.Scalars(float(p.get("acceleration", 0.0))))
 
-    for t_ns, p in by_topic.get("/fsw/sensors/imu_main/data", []):
-        rec.set_time("sim_time", duration=t_ns * 1e-9)
-        rec.log("telemetry/imu/ax", rr.Scalars(float(p.get("ax", 0.0))))
-        rec.log("telemetry/imu/ay", rr.Scalars(float(p.get("ay", 0.0))))
+    def log_wheels(self, p: dict[str, Any]) -> None:
+        rr = self._rr
+        for k in ("fl", "fr", "rl", "rr"):
+            if k in p:
+                self._rec.log(f"telemetry/wheels/{k}", rr.Scalars(float(p[k])))
 
-    for t_ns, p in by_topic.get("/fsw/race/state", []):
-        rec.set_time("sim_time", duration=t_ns * 1e-9)
-        rec.log("race/progress", rr.Scalars(float(p.get("progress", 0.0))))
-        rec.log("race/cones_hit", rr.Scalars(float(p.get("cones_hit", 0))))
+    def log_imu(self, p: dict[str, Any]) -> None:
+        rr = self._rr
+        self._rec.log("telemetry/imu/ax", rr.Scalars(float(p.get("ax", 0.0))))
+        self._rec.log("telemetry/imu/ay", rr.Scalars(float(p.get("ay", 0.0))))
 
-    for t_ns, ev in by_topic.get("/fsw/race/events", []):
-        rec.set_time("sim_time", duration=float(ev.get("time", t_ns * 1e-9)))
+    def log_lidar_points(self, pts: list[list[float]]) -> None:
+        """Log 3D LiDAR points in base_link frame (`[x, y, z, intensity, cone_id]`)."""
+        if not pts:
+            return
+        rr = self._rr
+        positions: list[list[float]] = []
+        colors: list[list[int]] = []
+        for pt in pts:
+            x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+            intensity = float(pt[3]) if len(pt) > 3 else 50.0
+            cone_id = int(pt[4]) if len(pt) > 4 else -1
+            positions.append([x, y, z])
+            if cone_id >= 0:
+                # Retro-reflective / cone surface points highlighted bright magenta/cyan
+                if intensity >= 150.0:
+                    colors.append([250, 204, 21])  # retro-reflective stripe
+                else:
+                    colors.append([34, 211, 238])  # cone body
+            else:
+                # Ground return colored subtly by intensity
+                g = int(max(55, min(140, 60 + intensity * 0.4)))
+                colors.append([g, g + 10, min(255, g + 25)])
+        self._rec.log(
+            "world/vehicle/lidar",
+            rr.Points3D(positions=positions, colors=colors, radii=[0.04]),
+        )
+
+    def log_perception_cones(
+        self,
+        det_cones: list[dict[str, Any]],
+        pose_x: float,
+        pose_y: float,
+        pose_yaw: float,
+        gt_cones: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Log detected cones vs ground truth as color-coded TP / FP / FN + Hungarian match lines."""
+        rr = self._rr
+        gt_list = gt_cones if gt_cones is not None else self._gt_cones
+        tp_pts, fp_pts, fn_pts, match_lines = _match_detections_world(
+            det_cones, gt_list, pose_x, pose_y, pose_yaw
+        )
+        self._rec.log(
+            "world/perception/tp",
+            rr.Points3D(positions=tp_pts, colors=[[34, 197, 94]] * len(tp_pts), radii=[0.18]),
+        )
+        self._rec.log(
+            "world/perception/fp",
+            rr.Points3D(positions=fp_pts, colors=[[239, 68, 68]] * len(fp_pts), radii=[0.20]),
+        )
+        self._rec.log(
+            "world/perception/fn",
+            rr.Points3D(positions=fn_pts, colors=[[249, 115, 22]] * len(fn_pts), radii=[0.18]),
+        )
+        if match_lines:
+            self._rec.log(
+                "world/perception/matches",
+                rr.LineStrips3D(match_lines, colors=[[134, 239, 172]] * len(match_lines), radii=[0.025]),
+            )
+        else:
+            self._rec.log("world/perception/matches", rr.LineStrips3D([]))
+
+    def log_planned_path(self, pts: list[list[float]]) -> None:
+        if len(pts) < 2:
+            return
+        rr = self._rr
+        strip = [[float(p[0]), float(p[1]), 0.12] for p in pts]
+        self._rec.log(
+            "world/planning/path",
+            rr.LineStrips3D([strip], colors=[[16, 185, 129]], radii=[0.09]),
+        )
+
+    def log_race_state(self, p: dict[str, Any]) -> None:
+        rr = self._rr
+        self._rec.log("race/progress", rr.Scalars(float(p.get("progress", 0.0))))
+        self._rec.log("race/cones_hit", rr.Scalars(float(p.get("cones_hit", 0))))
+
+    def log_event(self, ev: dict[str, Any]) -> None:
+        rr = self._rr
         ev_type = str(ev.get("type", "EVENT"))
         details = str(ev.get("details", ""))
         pen = float(ev.get("penalty_seconds", 0.0))
-        level = rr.TextLogLevel.WARN if ev_type in ("CONE_HIT", "OFF_COURSE", "DNF", "EMERGENCY") else rr.TextLogLevel.INFO
+        level = (
+            rr.TextLogLevel.WARN
+            if ev_type in ("CONE_HIT", "OFF_COURSE", "DNF", "EMERGENCY")
+            else rr.TextLogLevel.INFO
+        )
         msg = f"{ev_type}: {details}" + (f" (+{pen:.2f}s)" if pen > 0 else "")
-        rec.log("race/events", rr.TextLog(msg, level=level))
+        self._rec.log("race/events", rr.TextLog(msg, level=level))
 
-    rec.flush()
+    def flush(self) -> None:
+        self._rec.flush()
+
+
+def export_run_to_rrd(run_dir: Path, out_rrd: Path | None = None) -> Path:
+    """Convert a recorded FS Workbench run directory into a rich 3D Rerun `.rrd` file."""
+    run_dir = Path(run_dir).resolve()
+    mcap_path = run_dir / "run.mcap"
+    meta_path = run_dir / "metadata.json"
+    if not meta_path.exists():
+        meta_path = run_dir / "run_metadata.json"
+    if not mcap_path.exists():
+        raise FileNotFoundError(f"Missing MCAP file: {mcap_path}")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    run_id = str(meta.get("run_id", run_dir.name))
+    track_name = str(meta.get("scenario", {}).get("track", ""))
+    rrd_path = Path(out_rrd) if out_rrd is not None else (run_dir / "run.rrd")
+
+    reader = McapReader(mcap_path)
+    by_topic = reader.read_by_topic(log_time_order=True)
+    track_raw = _find_track_yaml(track_name, run_dir=run_dir)
+
+    logger = RerunRunLogger(run_id=run_id, rrd_path=rrd_path, track_raw=track_raw)
+
+    # Primary odometry: ground truth for sim runs, estimation odometry for real/vehicle runs
+    gt_odom = by_topic.get("/fsw/ground_truth/odometry", [])
+    est_odom = by_topic.get("/fsw/estimation/odometry", [])
+    primary_odom = gt_odom if gt_odom else est_odom
+
+    # Index pose by timestamp (ns) so perception cones can be transformed & matched against GT
+    pose_by_ns: dict[int, tuple[float, float, float]] = {}
+    for t_ns, p in primary_odom:
+        t_s = float(p.get("time", t_ns * 1e-9))
+        logger.set_time(t_s)
+        logger.log_odometry(p)
+        pose_by_ns[t_ns] = (float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0)))
+
+    # If both GT and estimation odometry exist, also draw estimation trajectory for visual drift check
+    if gt_odom and est_odom:
+        est_pts: list[list[float]] = []
+        for t_ns, p in est_odom:
+            est_pts.append([float(p["x"]), float(p["y"]), float(p.get("z", 0.0)) + 0.12])
+            if len(est_pts) >= 2:
+                logger.set_time(float(p.get("time", t_ns * 1e-9)))
+                logger._rec.log(
+                    "world/estimation/trajectory",
+                    logger._rr.LineStrips3D([est_pts], colors=[[249, 115, 22]], radii=[0.06]),
+                )
+
+    for t_ns, p in by_topic.get("/fsw/control/command", []):
+        logger.set_time(t_ns * 1e-9)
+        logger.log_control(p)
+
+    for t_ns, p in by_topic.get("/fsw/vehicle/wheel_speeds", []):
+        logger.set_time(t_ns * 1e-9)
+        logger.log_wheels(p)
+
+    for t_ns, p in by_topic.get("/fsw/sensors/imu_main/data", []):
+        logger.set_time(t_ns * 1e-9)
+        logger.log_imu(p)
+
+    for t_ns, p in by_topic.get("/fsw/sensors/lidar_main/points", []):
+        logger.set_time(t_ns * 1e-9)
+        pts = p.get("pts") or []
+        if pts:
+            logger.log_lidar_points(pts)
+
+    gt_snapshots = by_topic.get("/fsw/ground_truth/cones", [])
+    gt_idx = 0
+    active_gt: list[dict[str, Any]] | None = None
+    for t_ns, p in by_topic.get("/fsw/perception/cones", []):
+        while gt_idx < len(gt_snapshots) and gt_snapshots[gt_idx][0] <= t_ns:
+            active_gt = gt_snapshots[gt_idx][1].get("cones", [])
+            gt_idx += 1
+        pose = pose_by_ns.get(t_ns)
+        if pose is not None:
+            logger.set_time(t_ns * 1e-9)
+            logger.log_perception_cones(p.get("cones", []), pose[0], pose[1], pose[2], gt_cones=active_gt)
+
+    for t_ns, p in by_topic.get("/fsw/planning/path", []):
+        logger.set_time(t_ns * 1e-9)
+        logger.log_planned_path(p.get("points", []))
+
+    for t_ns, p in by_topic.get("/fsw/race/state", []):
+        logger.set_time(t_ns * 1e-9)
+        logger.log_race_state(p)
+
+    for t_ns, ev in by_topic.get("/fsw/race/events", []):
+        logger.set_time(float(ev.get("time", t_ns * 1e-9)))
+        logger.log_event(ev)
+
+    logger.flush()
     return rrd_path
 
 
-def start_rerun_web_viewer(bind: str = "0.0.0.0", port: int = 9090) -> subprocess.Popen[bytes] | None:
-    """Start Rerun's self-hosted Rust/WASM web viewer over HTTP if `rerun` CLI is installed."""
+def start_rerun_web_viewer(
+    bind: str = "0.0.0.0",
+    port: int = 9090,
+    grpc_port: int = 9876,
+) -> subprocess.Popen[bytes] | None:
+    """Start Rerun's self-hosted Rust/WASM web viewer + live gRPC proxy server."""
     rerun_bin = shutil.which("rerun")
     if not rerun_bin:
         return None
     env = os.environ.copy()
     env["RERUN_ANALYTICS"] = "0"
     return subprocess.Popen(
-        [rerun_bin, "--serve-web", "--bind", bind, "--web-viewer-port", str(port)],
+        [
+            rerun_bin,
+            "--serve-web",
+            "--bind",
+            bind,
+            "--web-viewer-port",
+            str(port),
+            "--port",
+            str(grpc_port),
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=env,

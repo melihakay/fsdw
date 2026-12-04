@@ -146,6 +146,71 @@ paths:
                     items:
                       type: object
 
+  /runs/{id}/view:
+    get:
+      summary: Run Detail HTML view with embedded Rerun 3D Web Viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: HTML Run Detail page
+
+  /runs/{id}/run.rrd:
+    get:
+      summary: Lazy-cached Rerun 3D recording stream (HTTP Range & CORS enabled)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rerun .rrd recording bytes
+
+  /api/compare:
+    get:
+      summary: Compare benchmark suites and runs grouped by stack version
+      responses:
+        "200":
+          description: Stack comparison payload
+
+  /api/simreal:
+    get:
+      summary: List all Sim-vs-Real comparison reports
+      responses:
+        "200":
+          description: Array of Sim-vs-Real reports
+
+  /api/simreal/{id}:
+    get:
+      summary: Retrieve a single Sim-vs-Real comparison report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Sim-vs-Real comparison JSON
+
+  /api/jobs:
+    get:
+      summary: List queued, running, and finished background jobs
+      responses:
+        "200":
+          description: Array of jobs
+    post:
+      summary: Enqueue a simulation, benchmark, simreal, or replay job
+      responses:
+        "202":
+          description: Job accepted
+
   /datasets:
     get:
       summary: Browse exported synthetic datasets and manifests

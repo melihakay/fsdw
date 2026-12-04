@@ -6,7 +6,7 @@ import datetime as dt
 import html
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fsw.runner import REPO_ROOT, run_simulation
 
@@ -106,6 +106,9 @@ def run_benchmark_suite(
     seed: int = 7,
     dynamics_backend: str | None = None,
     suite_id: str | None = None,
+    stack_name: str | None = None,
+    controller: Callable[[Any, Any], tuple[float, float]] | None = None,
+    record_lidar: bool = False,
 ) -> dict[str, Any]:
     now_utc = dt.datetime.now(dt.timezone.utc)
     if suite_id is None:
@@ -117,10 +120,12 @@ def run_benchmark_suite(
     total_score = 0.0
     backend_used = ""
     rules_label = ""
+    stack_info: dict[str, str] = {"name": stack_name or "fsw-auto-follow", "git_sha": "0000000"}
 
     for item in DEFAULT_SUITE:
         track_p = (REPO_ROOT / item["track"]).resolve()
-        run_id = f"r-{now_utc.strftime('%Y-%m-%d')}-{item['name']}"
+        suffix = f"-{stack_name}" if stack_name else ""
+        run_id = f"r-{now_utc.strftime('%Y-%m-%d')}-{item['name']}{suffix}"
         res = run_simulation(
             track_path=track_p,
             rules_path=rules_path,
@@ -132,9 +137,13 @@ def run_benchmark_suite(
             max_sim_time_s=float(item["max_sim_time_s"]),
             run_id=run_id,
             dynamics_backend=dynamics_backend,
+            record_lidar=record_lidar,
+            stack_name=stack_name,
+            controller=controller,
         )
         backend_used = res["metadata_obj"]["simulator"]["dynamics"]
         rules_label = res["metadata_obj"]["scenario"]["rules"]
+        stack_info = dict(res["metadata_obj"]["stack"])
         total_score += float(res["summary"]["score"])
         results.append(
             {
@@ -150,6 +159,7 @@ def run_benchmark_suite(
         "suite_id": suite_id,
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "seed": int(seed),
+        "stack": stack_info,
         "dynamics_backend": backend_used,
         "rules": rules_label,
         "total_score": total_score,
