@@ -91,11 +91,15 @@ def test_filesystem_store_and_upgraded_web_views(tmp_path: Path) -> None:
         assert "/live" in body
         assert "sr-case" in body
 
-        # 2. Run Detail with embedded Rerun 3D iframe + linked twin/Sim-vs-Real buttons
+        # 2. Run Detail with click-to-load embedded Rerun 3D iframe + linked twin/Sim-vs-Real buttons
         st, detail = _get_text(f"{base}/runs/v-ui-car/view")
         assert st == 200
+        assert 'id="load-vis-btn"' in detail
         assert 'id="rerun-frame"' in detail
-        assert "<iframe" in detail
+        assert 'data-src="http://' in detail
+        assert 'class="rerun-embed"\n              src=' not in detail
+        assert "3D Vehicle (Follow)" in detail
+        assert "3D World (Fixed)" in detail
         assert "run.rrd" in detail
         assert "Sim-vs-Real Report" in detail
         assert "v-ui-car-twin" in detail

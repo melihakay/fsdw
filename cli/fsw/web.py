@@ -457,34 +457,58 @@ def _render_run_detail(
         <div class="panel" style="padding:0; overflow:hidden;">
           <div class="viewer-shell" style="border:0;">
             <div class="viewer-bar">
-              <span><strong>Embedded Rerun 3D Viewer</strong> — lazy-streaming <code>/runs/{rid}/run.rrd</code></span>
+              <span><strong>3D Visualization (Rerun)</strong> — click to lazy-load <code>/runs/{rid}/run.rrd</code> (includes <em>3D Vehicle (Follow)</em> &amp; <em>3D World (Fixed)</em> tabs)</span>
               <div style="display:flex;gap:8px;align-items:center;">
-                <button class="btn" type="button" onclick="toggleRerunFullscreen()">Fullscreen</button>
+                <button class="btn primary" id="load-vis-btn" type="button" onclick="loadRerunViewer()">Load Visualization</button>
+                <button class="btn" id="rerun-fs-btn" type="button" style="display:none;" onclick="toggleRerunFullscreen()">Fullscreen</button>
                 <a class="btn" id="rerun-newtab" href="{html.escape(rerun_iframe_src)}" target="_blank">Open in New Tab ↗</a>
               </div>
+            </div>
+            <div id="rerun-placeholder" style="padding:48px 24px; text-align:center; background:#020617;">
+              <p style="margin:0 0 8px; font-size:15px; color:#e2e8f0; font-weight:600;">3D Rerun Viewer is paused until requested</p>
+              <p style="margin:0 0 18px; font-size:13px; color:#94a3b8;">Click below to lazily export/stream <code>run.rrd</code> with switchable <strong>3D Vehicle (Follow)</strong> and <strong>3D World (Fixed)</strong> views, LiDAR, cones, and telemetry.</p>
+              <button class="btn primary" type="button" onclick="loadRerunViewer()">▶ Load Visualization</button>
             </div>
             <iframe
               id="rerun-frame"
               class="rerun-embed"
-              src="{html.escape(rerun_iframe_src)}"
+              data-src="{html.escape(rerun_iframe_src)}"
+              style="display:none;"
               allow="fullscreen"
               allowfullscreen
-              loading="eager"
               title="Rerun 3D Viewer for {rid}">
             </iframe>
           </div>
         </div>
         <script>
-        (function() {{
+        function _computeRerunUrl() {{
           var rerunPort = {rerun_port_js};
           var rrdUrl = window.location.origin + "/runs/{rid_q}/run.rrd";
           var base = rerunPort ? ("http://" + window.location.hostname + ":" + rerunPort + "/") : "https://app.rerun.io/version/latest/";
-          var target = base + "?url=" + encodeURIComponent(rrdUrl);
+          return base + "?url=" + encodeURIComponent(rrdUrl);
+        }}
+        (function() {{
+          var target = _computeRerunUrl();
           var frame = document.getElementById("rerun-frame");
           var link = document.getElementById("rerun-newtab");
-          if (frame && frame.src !== target) frame.src = target;
+          if (frame) frame.setAttribute("data-src", target);
           if (link) link.href = target;
         }})();
+        function loadRerunViewer() {{
+          var frame = document.getElementById("rerun-frame");
+          var ph = document.getElementById("rerun-placeholder");
+          var btn = document.getElementById("load-vis-btn");
+          var fsBtn = document.getElementById("rerun-fs-btn");
+          if (!frame) return;
+          var target = frame.getAttribute("data-src") || _computeRerunUrl();
+          if (frame.getAttribute("src") !== target) {{
+            frame.setAttribute("src", target);
+          }}
+          frame.style.display = "block";
+          if (ph) ph.style.display = "none";
+          if (btn) {{ btn.textContent = "Reload Visualization"; btn.classList.remove("primary"); }}
+          if (fsBtn) fsBtn.style.display = "inline-block";
+        }}
         function toggleRerunFullscreen() {{
           var el = document.getElementById("rerun-frame");
           if (!el) return;

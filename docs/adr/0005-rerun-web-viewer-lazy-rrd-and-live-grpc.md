@@ -20,12 +20,14 @@ Two design questions followed:
 1. **Adopt self-hosted Rerun WASM (`rerun-sdk 0.45.0`) as the embedded web viewer**:
    - Run `rerun --serve-web --bind 0.0.0.0 --web-viewer-port 9090 --port 9876` alongside `fsw.web` (`:8080`), with `RERUN_ANALYTICS=0`.
    - Keep `run.mcap` canonical so desktop Lichtblick/Foxglove users remain fully supported.
-2. **Lazy `.rrd` generation and caching**:
+2. **Click-to-load embedded viewer + lazy `.rrd` generation and caching**:
+   - On `/runs/{id}/view`, keep the embedded Rerun `<iframe>` paused behind an explicit **Load Visualization** button (no automatic `src` load on page open) so inspecting KPIs/laps never triggers unwanted WASM loading or `.rrd` conversion.
    - Generate `run.rrd` on first request (re-generating automatically if `run.mcap` is newer) and cache it inside the run directory, avoiding wasted conversion time for CI/batch runs that are never opened in the viewer.
    - Serve the recording at `/runs/{id}/run.rrd` (and `/runs/{id}/run.mcap`) with `Accept-Ranges: bytes`, HTTP `206 Partial Content`, and `Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges` for cross-origin Safari/iPadOS WASM streaming.
-3. **Shared rich 3D logger + live gRPC streaming**:
+3. **Shared rich 3D logger, dual 3D camera tabs & live gRPC streaming**:
    - Implement a single `RerunRunLogger` + `default_fsw_blueprint()` in [cli/fsw/rerun_viewer.py](../../cli/fsw/rerun_viewer.py) shared by both offline `.rrd` export and live `--live-rerun` gRPC streaming (`rerun+http://<host>:9876/proxy`).
-   - Visualize track cones, 6-DOF vehicle chassis, 3D LiDAR point clouds (intensity-colored for retro-reflective cone stripes vs. ground), detected vs. ground-truth cones (TP/FP/FN + Hungarian match lines), planned path, wheel speeds, velocity/acceleration, steering/yaw, and race events.
+   - Ship two switchable 3D camera tabs in `default_fsw_blueprint()`: **3D Vehicle (Follow)** (`origin="/world/vehicle"` chase camera) and **3D World (Fixed)** (`origin="/world"` full-track view), supporting both simulation (`/fsw/ground_truth/odometry`) and real/vehicle (`/fsw/estimation/odometry`) recordings.
+   - Visualize track cones, 6-DOF vehicle chassis + wheels, 3D LiDAR point clouds (intensity-colored for retro-reflective cone stripes vs. ground), detected vs. ground-truth cones (TP/FP/FN + Hungarian match lines), planned path, wheel speeds, velocity/acceleration, steering/yaw, and race events.
 
 ## Alternatives Considered
 

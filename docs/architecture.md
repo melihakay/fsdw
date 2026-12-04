@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph SimCore["Layer 2: Headless C++20 Simulation Core (fsw_core)"]
         Orch["Orchestrator (Step-Synced / Paced Clock & Delay Buffer)"]
-        Dyn["IVehicleModel (Open-Car-Dynamics / single-track-mf)"]
+        Dyn["IVehicleModel (Open-Car-Dynamics RWD+LSD / single-track-mf)"]
         Race["Race Control (FSG / FS-AI Rules, Timing, AS State Machine)"]
         Sensors["Inertial & GNSS Sensor Models (1 kHz IMU, Wheel Speeds, GNSS)"]
         Lidar["Headless 3D LiDAR Ray-Caster (6-DOF Pose, Cone Frustums)"]
@@ -127,9 +127,9 @@ stateDiagram-v2
 
 ---
 
-## 4. Recording, Lazy Visualization & Live Streaming Pipeline
+## 4. Recording, Click-to-Load Lazy Visualization & Live Streaming Pipeline
 
-`run.mcap` (official zstd-compressed MCAP) remains the single canonical source of truth. Rerun `.rrd` files are generated lazily on demand and served with `.rrd` URL paths plus HTTP byte-range & CORS headers for desktop and tablet (iPadOS Safari) viewing.
+`run.mcap` (official zstd-compressed MCAP) remains the single canonical source of truth. On `/runs/{id}/view`, the embedded Rerun viewer stays unloaded until the user clicks **Load Visualization**, avoiding automatic WASM/conversion work when only inspecting metrics. Once loaded, `default_fsw_blueprint()` provides switchable **3D Vehicle (Follow)** (`origin="/world/vehicle"`) and **3D World (Fixed)** (`origin="/world"`) camera tabs alongside speed, lateral, wheel-speed, and race-event panels.
 
 ```mermaid
 flowchart LR
@@ -141,14 +141,14 @@ flowchart LR
 
     subgraph Storage["Run Directory / Object Store"]
         MCAP["run.mcap (Canonical zstd MCAP)"]
-        Meta["run_metadata.json & metrics.json"]
+        Meta["metadata.json & metrics.json"]
         Track["track.yaml (or twin_track.yaml)"]
         RRDCache["run.rrd (Lazy Cached Rerun Export)"]
     end
 
     subgraph Services["Visualization & Analysis"]
-        Web["fsw.web (:8080)"]
-        Logger["RerunRunLogger (3D LiDAR, TP/FP/FN Cones, Path, Wheels, Blueprint)"]
+        Web["fsw.web (:8080) — /runs/{id}/view (Click-to-Load)"]
+        Logger["RerunRunLogger (3D Vehicle Follow + World Fixed Tabs, LiDAR, TP/FP/FN, Path, Wheels)"]
         RerunHTTP["Rerun WASM Web Viewer (:9090)"]
         RerunGRPC["Rerun gRPC Proxy (:9876)"]
         Desktop["Desktop Tools (Lichtblick / Foxglove / ros2 bag)"]
@@ -168,12 +168,12 @@ flowchart LR
     Logger -. "gRPC Stream" .-> RerunGRPC
     RerunGRPC --> RerunHTTP
 
-    Web -->|"GET /runs/{id}/run.rrd (206 Range + CORS)"| RRDCache
-    MCAP -->|"Lazy convert if missing or stale"| Logger
+    Web -->|"On Load Visualization click: GET /runs/{id}/run.rrd (206 Range + CORS)"| RRDCache
+    MCAP -->|"Lazy convert if missing or stale (GT or Estimation Odom)"| Logger
     Logger --> RRDCache
 
-    Browser -->|"Browse runs, compare, sim-vs-real"| Web
-    Browser -->|"Open 3D viewer (?url=.../run.rrd or live proxy)"| RerunHTTP
+    Browser -->|"Inspect metrics, compare, sim-vs-real"| Web
+    Browser -->|"Click Load Visualization (embedded iframe) or /live"| RerunHTTP
     MCAP --> Desktop
 ```
 
@@ -214,12 +214,13 @@ Reinforcement learning bypasses ROS 2 IPC via direct `pybind11` bindings into `_
 
 ```mermaid
 flowchart LR
-    TrackGen["Procedural FSG Track Generator (trackgen.py)"] --> Env["FswGymEnv / FswVecEnv (In-Process C++20 _fsw_core)"]
-    Env -->|"Zero-ROS Step Loop"| PPO["Stable-Baselines3 PPO (CPU PyTorch MLP)"]
-    PPO --> Model["Trained Policy Artifact (.zip / .npz)"]
-    Model --> Wrapper["Policy Controller Adapter (fsw run / fsw bench / ROS 2 node)"]
+    TrackGen["Procedural FSG Track Generator (trackgen.py)"] --> Env["FswGymEnv (In-Process C++20 _fsw_core, 52-dim cone_map)"]
+    Env --> Feat["31-dim Permutation-Invariant Cone Corridor Features"]
+    Feat -->|"DAgger Recovery Warm-Start + PPO"| PPO["Stable-Baselines3 PPO (CPU PyTorch [64,64] MLP)"]
+    PPO --> Model["Portable Policy (.zip + Zero-PyTorch .npz + .json)"]
+    Model --> Wrapper["make_policy_controller (fsw run / fsw rl bench)"]
     Wrapper --> Bench["Standard Benchmark Suite (Acceleration, Skidpad, Trackdrive)"]
-    Bench --> CompareView["Web UI /compare (RL Policy vs Reference Stack vs Team Stack)"]
+    Bench --> CompareView["Web UI /compare (fsw-rl-ppo vs fsw-auto-follow)"]
 ```
 
 ---

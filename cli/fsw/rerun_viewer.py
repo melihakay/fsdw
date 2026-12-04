@@ -68,13 +68,35 @@ def _find_track_yaml(track_name: str, run_dir: Path | None = None) -> dict[str, 
     return None
 
 
-def default_fsw_blueprint() -> Any:
-    """Standard Formula Student multi-panel Rerun Blueprint."""
+def default_fsw_blueprint(default_camera: str = "vehicle") -> Any:
+    """Standard Formula Student multi-panel Rerun Blueprint with switchable World & Vehicle 3D views."""
     import rerun.blueprint as rrb
+
+    vehicle_view = rrb.Spatial3DView(
+        name="3D Vehicle (Follow)",
+        origin="/world/vehicle",
+        contents=["/world/**"],
+        eye_controls=rrb.EyeControls3D(
+            position=[-6.5, 0.0, 3.2],
+            look_target=[6.0, 0.0, 0.5],
+            eye_up=[0.0, 0.0, 1.0],
+        ),
+    )
+    world_view = rrb.Spatial3DView(
+        name="3D World (Fixed)",
+        origin="/world",
+        contents=["/world/**"],
+    )
+    active_tab = 0 if default_camera == "vehicle" else 1
 
     return rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Spatial3DView(name="3D Track, LiDAR & Cones", origin="/world"),
+            rrb.Tabs(
+                vehicle_view,
+                world_view,
+                active_tab=active_tab,
+                name="3D View",
+            ),
             rrb.Vertical(
                 rrb.TimeSeriesView(name="Speed & Accel", origin="/telemetry/motion"),
                 rrb.TimeSeriesView(name="Steering & Yaw Rate", origin="/telemetry/lateral"),
@@ -192,8 +214,9 @@ class RerunRunLogger:
             raise ValueError("Provide either rrd_path or grpc_url")
         self._rec.send_blueprint(blueprint)
 
-        # REP-103 Right-Handed Z-up
+        # REP-103 Right-Handed Z-up on both world and vehicle origins
         self._rec.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        self._rec.log("world/vehicle", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
 
         if track_raw:
             self.log_static_track(track_raw)
