@@ -10,6 +10,7 @@ from fsdw.carla_bridge import (
     default_stereo_rig,
     deskew_lidar_points_to_scan_end,
     fsdw_to_carla_pose,
+    obstacle_box_mesh_carla,
     pinhole_camera_info_dict,
     project_base_link_point_to_camera,
 )
@@ -184,3 +185,125 @@ def test_cone_nose_drag_lidar_occlusion_and_side_slide() -> None:
             shed = True
             break
     assert shed, "Hard cornering should shed the nose-dragged cone back onto the asphalt"
+
+
+def test_obstacle_box_mesh_carla_geometry() -> None:
+    obs = {
+        "kind": "wall",
+        "x": 12.0,
+        "y": 2.0,
+        "z": 0.0,
+        "yaw": 0.0,
+        "length_x": 0.4,
+        "width_y": 4.0,
+        "height_z": 1.8,
+    }
+    verts, tris = obstacle_box_mesh_carla(obs, origin_z=0.5)
+    assert len(verts) == 24 * 3
+    assert len(tris) == 12 * 3
+    pts = [(verts[i], verts[i + 1], verts[i + 2]) for i in range(0, len(verts), 3)]
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    zs = [p[2] for p in pts]
+    assert abs(min(xs) - 11.8) < 1e-6 and abs(max(xs) - 12.2) < 1e-6
+    # FSDW y=2.0 maps to CARLA y=-2.0, spanning [-4.0, 0.0]
+    assert abs(min(ys) - (-4.0)) < 1e-6 and abs(max(ys) - 0.0) < 1e-6
+    assert abs(min(zs) - 0.5) < 1e-6 and abs(max(zs) - 2.3) < 1e-6
+    # Verify every triangle has UE 5.8 front-facing outward normal (p2 - p0) x (p1 - p0)
+    cx, cy, cz = 12.0, -2.0, 1.4
+    for i in range(0, len(tris), 3):
+        p0, p1, p2 = pts[tris[i]], pts[tris[i + 1]], pts[tris[i + 2]]
+        ux, uy, uz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        vx, vy, vz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        mx = (p0[0] + p1[0] + p2[0]) / 3.0 - cx
+        my = (p0[1] + p1[1] + p2[1]) / 3.0 - cy
+        mz = (p0[2] + p1[2] + p2[2]) / 3.0 - cz
+        assert nx * mx + ny * my + nz * mz > 0.0
+
+
+def test_lidar_sees_wall_and_occludes_cone_behind_it(tmp_path) -> None:
+    import json
+    import pytest
+    import yaml
+
+    try:
+        from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_track, load_vehicle_profile
+
+        core = _import_core()
+    except Exception:
+        pytest.skip("_fsdw_core not compiled in this environment")
+
+    track_doc = {
+        "spec_version": "0.1.0",
+        "name": "wall-lidar-test",
+        "discipline": "acceleration",
+        "source": "designed",
+        "closed_loop": False,
+        "start_pose": {"x": 0.0, "y": 0.0, "yaw": 0.0},
+        "timing_lines": [
+            {"name": "start", "role": "start", "p1": {"x": 1.0, "y": -2.0}, "p2": {"x": 1.0, "y": 2.0}},
+            {"name": "finish", "role": "finish", "p1": {"x": 30.0, "y": -2.0}, "p2": {"x": 30.0, "y": 2.0}},
+        ],
+        "cones": [
+            {"id": 1, "x": 6.0, "y": 0.0, "color": "blue"},       # in front of wall -> visible
+            {"id": 2, "x": 14.0, "y": 0.0, "color": "yellow"},    # behind wall -> occluded!
+            {"id": 3, "x": 14.0, "y": 3.5, "color": "blue"},      # beside wall -> visible
+        ],
+        "obstacles": [
+            {
+                "id": 0,
+                "name": "concrete_barrier",
+                "kind": "wall",
+                "x": 10.0,
+                "y": 0.0,
+                "z": 0.0,
+                "yaw": 0.0,
+                "length_x": 0.4,
+                "width_y": 4.0,
+                "height_z": 2.0,
+                "reflectivity": 105.0,
+                "material": "sidewalk",
+            }
+        ],
+        "centerline": [{"x": 0.0, "y": 0.0}, {"x": 30.0, "y": 0.0}],
+    }
+    # Validate track YAML against canonical track.schema.json
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads((REPO_ROOT / "spec/schemas/track.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(instance=track_doc, schema=schema)
+
+    track_path = tmp_path / "wall_track.yaml"
+    track_path.write_text(yaml.safe_dump(track_doc), encoding="utf-8")
+
+    track, _ = load_track(core, track_path)
+    assert len(track.obstacles) == 1
+    rules, _ = load_rules(core, REPO_ROOT / "spec/examples/rules_fsg_2026.yaml", "acceleration")
+    vp, sc, _ = load_vehicle_profile(core, REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+
+    af = core.AutoFollowConfig()
+    oc = core.OrchestratorConfig()
+    oc.dynamics_backend = "single-track-mf"
+    oc.drive_mode = core.DriveMode.MANUAL
+    oc.lidar.enabled = True
+    oc.lidar.range_noise_std_m = 0.0
+    oc.start_immediately = True
+    oc.seed = 7
+
+    orch = core.Orchestrator(track, rules, vp, sc, af, oc)
+    orch.reset(7)
+    orch.step(core.ControlCommand())
+
+    pts = orch.lidar_points()
+    wall_pts = [p for p in pts if int(p.cone_id) == -2]
+    c1_pts = [p for p in pts if int(p.cone_id) == 1]
+    c2_pts = [p for p in pts if int(p.cone_id) == 2]
+    c3_pts = [p for p in pts if int(p.cone_id) == 3]
+
+    assert len(wall_pts) >= 100
+    # Wall front face is at world x = 9.8 m, LiDAR extrinsics x = 1.65 m -> local x = 8.15 m
+    xs = [float(p.x) + float(oc.lidar.extrinsics.x) for p in wall_pts]
+    assert abs(min(xs) - 9.8) < 0.05 and abs(max(xs) - 9.8) < 0.05
+    assert len(c1_pts) >= 5
+    assert len(c2_pts) == 0, "Wall must occlude cone directly behind it"
+    assert len(c3_pts) >= 2, "Cone beside the wall must remain visible"

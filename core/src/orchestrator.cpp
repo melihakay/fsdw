@@ -121,7 +121,7 @@ StepOutput Orchestrator::step(const std::optional<ControlCommand>& stack_cmd) {
     const auto& x = vehicle_->step(last_delayed, cfg_.dynamics_dt_s);
     race_.update(x, cfg_.dynamics_dt_s, ranked);
     sensors_.update_substep(x, cfg_.dynamics_dt_s);
-    lidar_.cast_slice(x.pose, race_.live_cones(), x.time, i, substeps);
+    lidar_.cast_slice(x.pose, race_.live_cones(), x.time, i, substeps, track_.obstacles);
   }
 
   sim_time_ = vehicle_->state().time;

@@ -295,6 +295,38 @@ class RerunRunLogger:
                 static=True,
             )
 
+        obstacles = track_raw.get("obstacles", [])
+        if obstacles:
+            obs_centers: list[list[float]] = []
+            obs_halves: list[list[float]] = []
+            obs_quats: list[Any] = []
+            obs_colors: list[list[int]] = []
+            obs_labels: list[str] = []
+            for idx, o in enumerate(obstacles):
+                hx = 0.5 * float(o["length_x"])
+                hy = 0.5 * float(o["width_y"])
+                hz = 0.5 * float(o["height_z"])
+                oz = float(o.get("z", 0.0))
+                yaw = float(o.get("yaw", 0.0))
+                obs_centers.append([float(o["x"]), float(o["y"]), oz + hz])
+                obs_halves.append([hx, hy, hz])
+                obs_quats.append(rr.Quaternion(xyzw=_euler_to_quat_xyzw(0.0, 0.0, yaw)))
+                kind = str(o.get("kind", "wall"))
+                obs_colors.append([148, 163, 184] if kind in ("wall", "barrier") else [203, 213, 225])
+                obs_labels.append(str(o.get("name", f"{kind}_{idx}")))
+            self._rec.log(
+                "world/track/obstacles",
+                rr.Boxes3D(
+                    centers=obs_centers,
+                    half_sizes=obs_halves,
+                    quaternions=obs_quats,
+                    colors=obs_colors,
+                    labels=obs_labels,
+                    fill_mode="solid",
+                ),
+                static=True,
+            )
+
     def set_time(self, sim_time_s: float) -> None:
         self._rec.set_time("sim_time", duration=float(sim_time_s))
 
@@ -356,6 +388,9 @@ class RerunRunLogger:
                     colors.append([250, 204, 21])  # retro-reflective stripe
                 else:
                     colors.append([34, 211, 238])  # cone body
+            elif cone_id == -2:
+                # Static map obstacle / wall return
+                colors.append([251, 146, 60])
             else:
                 # Ground return colored subtly by intensity
                 g = int(max(55, min(140, 60 + intensity * 0.4)))

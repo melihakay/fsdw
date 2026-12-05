@@ -120,6 +120,29 @@
           "yaw": { "type": "number" }
         }
       }
+    },
+    "obstacles": {
+      "type": "array",
+      "description": "3D static map obstacles (walls, concrete barriers, tents, buildings) rendered in CARLA, Rerun, and C++20 LiDAR ray-caster with full occlusion.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "x", "y", "length_x", "width_y", "height_z"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "name": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["wall", "barrier", "tent", "building", "box"] },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "z": { "type": "number" },
+          "yaw": { "type": "number" },
+          "length_x": { "type": "number", "exclusiveMinimum": 0 },
+          "width_y": { "type": "number", "exclusiveMinimum": 0 },
+          "height_z": { "type": "number", "exclusiveMinimum": 0 },
+          "reflectivity": { "type": "number", "minimum": 1, "maximum": 255 },
+          "material": { "type": "string", "enum": ["sidewalk", "road", "dirt", "grass"] }
+        }
+      }
     }
   },
   "$defs": {

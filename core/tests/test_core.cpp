@@ -216,6 +216,64 @@ void test_lidar_raycaster_and_toppled_cones() {
             << " pts, cone hits, stripe intensity, per-point t, toppled cone sync)\n";
 }
 
+void test_lidar_wall_obstacle_and_occlusion() {
+  LidarConfig cfg;
+  cfg.num_rings = 24;
+  cfg.azimuth_steps = 360;
+  cfg.range_noise_std_m = 0.0;
+  LidarRaycaster lidar(cfg, 456);
+
+  // Wall at x=10.0, y=0.0, thickness 0.4 m (along X), width 4.0 m (along Y), height 2.0 m.
+  // Front face of wall is at x = 9.8 m -> range from LiDAR (at x=1.65 m) is 8.15 m.
+  StaticObstacle wall;
+  wall.id = 0;
+  wall.name = "test_wall";
+  wall.kind = "wall";
+  wall.x = 10.0;
+  wall.y = 0.0;
+  wall.z = 0.0;
+  wall.yaw = 0.0;
+  wall.length_x = 0.4;
+  wall.width_y = 4.0;
+  wall.height_z = 2.0;
+  wall.reflectivity = 110.0f;
+
+  std::vector<Cone> cones = {
+      {1, 6.0, 0.0, 0.0, ConeColor::Blue, false},    // in front of wall -> visible
+      {2, 14.0, 0.0, 0.0, ConeColor::Yellow, false}, // directly behind wall -> occluded
+      {3, 14.0, 3.5, 0.0, ConeColor::Blue, false},   // beside wall -> visible
+  };
+  Pose6Dof pose{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+  lidar.begin_scan(1.0);
+  lidar.cast_slice(pose, cones, 1.0, 0, 1, {wall});
+
+  int wall_hits = 0, c1_hits = 0, c2_hits = 0, c3_hits = 0;
+  double min_wall_x = 1e9, max_wall_x = -1e9;
+  for (const auto& p : lidar.points()) {
+    if (p.cone_id == -2) {
+      wall_hits++;
+      const double wx = p.x + cfg.extrinsics.x;
+      min_wall_x = std::min(min_wall_x, wx);
+      max_wall_x = std::max(max_wall_x, wx);
+    } else if (p.cone_id == 1) {
+      c1_hits++;
+    } else if (p.cone_id == 2) {
+      c2_hits++;
+    } else if (p.cone_id == 3) {
+      c3_hits++;
+    }
+  }
+  assert(wall_hits >= 100);
+  assert(std::abs(min_wall_x - 9.8) < 0.02);
+  assert(std::abs(max_wall_x - 9.8) < 0.02);
+  assert(c1_hits >= 8);
+  assert(c2_hits == 0);  // Completely occluded by the wall
+  assert(c3_hits >= 3);  // Unoccluded cone beside the wall
+  std::cout << "[PASS] 3D LiDAR wall obstacle (" << wall_hits
+            << " wall hits at x=9.80 m, cone behind wall occluded: " << c2_hits << " hits)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -223,6 +281,7 @@ int main() {
   test_scoring_formulas();
   test_determinism_and_auto_follow_accel();
   test_lidar_raycaster_and_toppled_cones();
+  test_lidar_wall_obstacle_and_occlusion();
 #ifdef FSDW_ENABLE_OCD
   test_open_car_dynamics_backend();
 #endif

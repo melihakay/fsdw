@@ -151,6 +151,20 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .def_readwrite("p1", &TimingLine::p1)
       .def_readwrite("p2", &TimingLine::p2);
 
+  py::class_<StaticObstacle>(m, "StaticObstacle")
+      .def(py::init<>())
+      .def_readwrite("id", &StaticObstacle::id)
+      .def_readwrite("name", &StaticObstacle::name)
+      .def_readwrite("kind", &StaticObstacle::kind)
+      .def_readwrite("x", &StaticObstacle::x)
+      .def_readwrite("y", &StaticObstacle::y)
+      .def_readwrite("z", &StaticObstacle::z)
+      .def_readwrite("yaw", &StaticObstacle::yaw)
+      .def_readwrite("length_x", &StaticObstacle::length_x)
+      .def_readwrite("width_y", &StaticObstacle::width_y)
+      .def_readwrite("height_z", &StaticObstacle::height_z)
+      .def_readwrite("reflectivity", &StaticObstacle::reflectivity);
+
   py::class_<Track>(m, "Track")
       .def(py::init<>())
       .def_readwrite("name", &Track::name)
@@ -159,7 +173,8 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .def_readwrite("start_pose", &Track::start_pose)
       .def_readwrite("timing_lines", &Track::timing_lines)
       .def_readwrite("cones", &Track::cones)
-      .def_readwrite("centerline", &Track::centerline);
+      .def_readwrite("centerline", &Track::centerline)
+      .def_readwrite("obstacles", &Track::obstacles);
 
   py::class_<ScoringConfig>(m, "ScoringConfig")
       .def(py::init<>())

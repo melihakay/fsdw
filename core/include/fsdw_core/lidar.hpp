@@ -17,7 +17,7 @@ struct LidarPoint {
   float intensity{0.0f};
   float t{0.0f};           // Per-point time offset from scan start (s) for de-skewing
   uint16_t ring{0};
-  int32_t cone_id{-1};     // Ground-truth cone ID (-1 = ground/background), for GT labels
+  int32_t cone_id{-1};     // Ground-truth semantic ID (>=0 = cone ID, -1 = ground, -2 = static map obstacle/wall)
 };
 
 struct LidarConfig {
@@ -54,7 +54,8 @@ class LidarRaycaster {
       const std::vector<Cone>& world_cones,
       double sim_time,
       int slice_idx,
-      int total_slices);
+      int total_slices,
+      const std::vector<StaticObstacle>& world_obstacles = {});
 
   const std::vector<LidarPoint>& points() const { return points_; }
   std::string pack_pointcloud2_bytes() const;

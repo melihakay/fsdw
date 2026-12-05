@@ -109,6 +109,62 @@ bool intersect_frustum(
   return hit;
 }
 
+// Exact analytical ray intersection against a yaw-oriented 3D bounding box (OBB)
+// with bottom-center (cx, cy, z0), full extents (length_x, width_y, height_z), and CCW yaw.
+bool intersect_obb(
+    const Vec3& orig,
+    const Vec3& dir,
+    double cx,
+    double cy,
+    double z0,
+    double cos_yaw,
+    double sin_yaw,
+    double hx,
+    double hy,
+    double hz,
+    double t_min,
+    double t_max,
+    double& t_hit) {
+  const double dx = orig.x - cx;
+  const double dy = orig.y - cy;
+  const double dz = orig.z - (z0 + hz);
+
+  // Transform ray into obstacle local frame (rotate by -yaw around +Z)
+  const double ox = dx * cos_yaw + dy * sin_yaw;
+  const double oy = -dx * sin_yaw + dy * cos_yaw;
+  const double oz = dz;
+
+  const double lx = dir.x * cos_yaw + dir.y * sin_yaw;
+  const double ly = -dir.x * sin_yaw + dir.y * cos_yaw;
+  const double lz = dir.z;
+
+  double tmin = t_min;
+  double tmax = t_max;
+
+  auto clip_slab = [&](double o, double d, double h) -> bool {
+    if (std::abs(d) < 1e-12) {
+      return (o >= -h && o <= h);
+    }
+    const double inv_d = 1.0 / d;
+    double t1 = (-h - o) * inv_d;
+    double t2 = (h - o) * inv_d;
+    if (t1 > t2) std::swap(t1, t2);
+    tmin = std::max(tmin, t1);
+    tmax = std::min(tmax, t2);
+    return tmin <= tmax;
+  };
+
+  if (!clip_slab(ox, lx, hx)) return false;
+  if (!clip_slab(oy, ly, hy)) return false;
+  if (!clip_slab(oz, lz, hz)) return false;
+
+  if (tmin >= t_min && tmin < t_max) {
+    t_hit = tmin;
+    return true;
+  }
+  return false;
+}
+
 // Physically motivated cone intensity profile (stripe reflectivity + body color reflectance).
 float cone_intensity(ConeColor color, double z_rel, double h) {
   const double frac = z_rel / std::max(1e-3, h);
@@ -168,7 +224,8 @@ void LidarRaycaster::cast_slice(
     const std::vector<Cone>& world_cones,
     double sim_time,
     int slice_idx,
-    int total_slices) {
+    int total_slices,
+    const std::vector<StaticObstacle>& world_obstacles) {
   if (!cfg_.enabled || total_slices <= 0) return;
 
   const int az_begin = (slice_idx * cfg_.azimuth_steps) / total_slices;
@@ -232,6 +289,39 @@ void LidarRaycaster::cast_slice(
     active.push_back({&c, r_eff, r_top, h, c.z, az, span});
   }
 
+  // Pre-filter static map obstacles (walls, barriers, tents, buildings) within max_range
+  struct ActiveObstacle {
+    const StaticObstacle* obs;
+    double hx;
+    double hy;
+    double hz;
+    double cos_yaw;
+    double sin_yaw;
+    double az_center;
+    double az_half_span;
+    bool all_azimuths;
+  };
+  std::vector<ActiveObstacle> active_obs;
+  active_obs.reserve(world_obstacles.size());
+  for (const auto& o : world_obstacles) {
+    if (o.length_x <= 0.0 || o.width_y <= 0.0 || o.height_z <= 0.0) continue;
+    const double hx = 0.5 * o.length_x;
+    const double hy = 0.5 * o.width_y;
+    const double hz = 0.5 * o.height_z;
+    const double bound_r = std::hypot(hx, hy);
+    const double dx = o.x - sensor_orig.x;
+    const double dy = o.y - sensor_orig.y;
+    const double dist_xy = std::hypot(dx, dy);
+    if (dist_xy - bound_r > cfg_.max_range_m + 0.5) continue;
+
+    const Vec3 local = rot_sensor.mul_transpose({dx, dy, (o.z + hz) - sensor_orig.z});
+    const double local_xy = std::hypot(local.x, local.y);
+    const double az = std::atan2(local.y, local.x);
+    const bool all_az = (local_xy <= bound_r + 0.25);
+    const double span = all_az ? 3.2 : (std::asin(std::min(1.0, (bound_r + 0.15) / local_xy)) + 0.05);
+    active_obs.push_back({&o, hx, hy, hz, std::cos(o.yaw), std::sin(o.yaw), az, span, all_az});
+  }
+
   const float t_offset = static_cast<float>(std::max(0.0, sim_time - scan_start_time_));
   const double az_span = cfg_.h_fov_max_rad - cfg_.h_fov_min_rad;
 
@@ -251,6 +341,19 @@ void LidarRaycaster::cast_slice(
       }
     }
 
+    // Candidate static obstacles whose azimuth interval overlaps this ray column
+    std::vector<const ActiveObstacle*> col_obs;
+    for (const auto& ao : active_obs) {
+      if (ao.all_azimuths) {
+        col_obs.push_back(&ao);
+      } else {
+        const double d_az = std::abs(std::atan2(std::sin(az - ao.az_center), std::cos(az - ao.az_center)));
+        if (d_az <= ao.az_half_span) {
+          col_obs.push_back(&ao);
+        }
+      }
+    }
+
     for (int ri = 0; ri < cfg_.num_rings; ++ri) {
       const Vec3 dir_local{ring_cos_[ri] * cos_az, ring_cos_[ri] * sin_az, ring_sin_[ri]};
       const Vec3 dir_world = rot_sensor.mul(dir_local);
@@ -258,6 +361,7 @@ void LidarRaycaster::cast_slice(
       double best_t = cfg_.max_range_m + 1.0;
       float best_intensity = 0.0f;
       int32_t best_cone_id = -1;
+      bool occluded_in_blind_zone = false;
 
       // 1. Ground plane intersection (z = 0.0)
       if (dir_world.z < -1e-5 && sensor_orig.z > 0.0) {
@@ -269,8 +373,21 @@ void LidarRaycaster::cast_slice(
         }
       }
 
-      // 2. Cone frustum intersections (dragged nose cones also occlude inside the near blind zone)
-      bool occluded_in_blind_zone = false;
+      // 2. Static map obstacles (walls, barriers, tents, buildings) — occlude cones & ground behind them
+      for (const ActiveObstacle* ao : col_obs) {
+        double t_o = 0.0;
+        if (intersect_obb(
+                sensor_orig, dir_world, ao->obs->x, ao->obs->y, ao->obs->z,
+                ao->cos_yaw, ao->sin_yaw, ao->hx, ao->hy, ao->hz,
+                0.05, best_t, t_o)) {
+          best_t = t_o;
+          best_intensity = ao->obs->reflectivity;
+          best_cone_id = -2;
+          occluded_in_blind_zone = (t_o < cfg_.min_range_m);
+        }
+      }
+
+      // 3. Cone frustum intersections (dragged nose cones also occlude inside the near blind zone)
       for (const ActiveCone* ac : col_cones) {
         double t_c = 0.0;
         double z_rel = 0.0;

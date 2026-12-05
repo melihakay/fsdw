@@ -139,6 +139,22 @@ struct TimingLine {
   Vec2 p2{};
 };
 
+// 3D oriented bounding box static map obstacle (wall, concrete barrier, tent, building).
+// (x, y, z) is the bottom-center of the box in right-handed ENU; yaw is CCW rad around +Z.
+struct StaticObstacle {
+  int32_t id{-1};
+  std::string name;
+  std::string kind{"wall"};
+  double x{0.0};
+  double y{0.0};
+  double z{0.0};
+  double yaw{0.0};
+  double length_x{4.0};
+  double width_y{0.4};
+  double height_z{1.5};
+  float reflectivity{95.0f};
+};
+
 struct Track {
   std::string name;
   std::string discipline;
@@ -147,6 +163,7 @@ struct Track {
   std::vector<TimingLine> timing_lines;
   std::vector<Cone> cones;
   std::vector<Vec2> centerline;
+  std::vector<StaticObstacle> obstacles;
 };
 
 struct ScoringConfig {

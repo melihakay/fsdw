@@ -230,6 +230,7 @@ def render_lidar_camera_overlay(
     draw = ImageDraw.Draw(im)
 
     cone_hits_in_fov = 0
+    obstacle_hits_in_fov = 0
     ground_hits_in_fov = 0
     cone_pixel_centroids: dict[int, list[tuple[float, float, float]]] = {}
 
@@ -244,6 +245,9 @@ def render_lidar_camera_overlay(
                 cone_hits_in_fov += 1
                 cone_pixel_centroids.setdefault(cid, []).append((u, v, depth))
                 draw.ellipse((ui - 3, vi - 3, ui + 3, vi + 3), fill=(0, 255, 140), outline=(0, 40, 20))
+            elif cid == -2:
+                obstacle_hits_in_fov += 1
+                draw.rectangle((ui - 2, vi - 2, ui + 2, vi + 2), fill=(255, 150, 30))
             else:
                 ground_hits_in_fov += 1
                 draw.point((ui, vi), fill=(255, 80, 200))
@@ -260,6 +264,7 @@ def render_lidar_camera_overlay(
     return {
         "out_path": str(out_path),
         "cone_hits_in_fov": cone_hits_in_fov,
+        "obstacle_hits_in_fov": obstacle_hits_in_fov,
         "ground_hits_in_fov": ground_hits_in_fov,
         "distinct_cones_in_fov": len(cone_pixel_centroids),
     }
@@ -333,6 +338,88 @@ def fsdw_to_carla_pose(
         pitch_deg=-math.degrees(float(pitch_rad)),
         yaw_deg=origin_yaw_deg - math.degrees(float(yaw_rad)),
     )
+
+
+def obstacle_box_mesh_carla(
+    obs: dict[str, Any],
+    *,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+    origin_z: float = 0.0,
+    origin_yaw_deg: float = 0.0,
+) -> tuple[list[float], list[int]]:
+    """Build a flat-shaded 24-vertex, 12-triangle CARLA mesh for a 3D FSDW StaticObstacle box.
+
+    Matches C++20 ``intersect_obb`` geometry to millimeter precision: bottom-center ``(x, y, z)``,
+    full extents ``(length_x, width_y, height_z)``, CCW ``yaw`` (rad) in FSDW right-handed ENU.
+    Every face's triangle winding is enforced to face outward in UE 5.8 left-handed space.
+    """
+    ox = float(obs["x"])
+    oy = float(obs["y"])
+    oz = float(obs.get("z", 0.0))
+    yaw = float(obs.get("yaw", 0.0))
+    hx = 0.5 * float(obs["length_x"])
+    hy = 0.5 * float(obs["width_y"])
+    h = float(obs["height_z"])
+    cy, sy = math.cos(yaw), math.sin(yaw)
+
+    def _corner(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
+        wx = ox + lx * cy - ly * sy
+        wy = oy + lx * sy + ly * cy
+        wz = oz + lz
+        cp = fsdw_to_carla_pose(
+            wx,
+            wy,
+            wz,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            origin_z=origin_z,
+            origin_yaw_deg=origin_yaw_deg,
+        )
+        return (cp.x, cp.y, cp.z)
+
+    center_p = _corner(0.0, 0.0, 0.5 * h)
+    # 8 corners: bottom (z=0) and top (z=h)
+    c000 = _corner(-hx, -hy, 0.0)
+    c100 = _corner(+hx, -hy, 0.0)
+    c110 = _corner(+hx, +hy, 0.0)
+    c010 = _corner(-hx, +hy, 0.0)
+    c001 = _corner(-hx, -hy, h)
+    c101 = _corner(+hx, -hy, h)
+    c111 = _corner(+hx, +hy, h)
+    c011 = _corner(-hx, +hy, h)
+
+    quads = [
+        (c001, c101, c111, c011),  # +Z top
+        (c000, c010, c110, c100),  # -Z bottom
+        (c000, c001, c011, c010),  # -X face
+        (c100, c110, c111, c101),  # +X face
+        (c000, c100, c101, c001),  # -Y face
+        (c010, c011, c111, c110),  # +Y face
+    ]
+
+    verts: list[float] = []
+    tris: list[int] = []
+    for q0, q1, q2, q3 in quads:
+        # In UE 5.8 left-handed ProceduralMeshComponent / spawn_custom_mesh, front-facing
+        # triangles have outward normal along (q2 - q0) x (q1 - q0), i.e. (q1 - q0) x (q2 - q0)
+        # pointing inward toward box_center.
+        ux, uy, uz = q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]
+        vx, vy, vz = q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        fx = 0.25 * (q0[0] + q1[0] + q2[0] + q3[0]) - center_p[0]
+        fy = 0.25 * (q0[1] + q1[1] + q2[1] + q3[1]) - center_p[1]
+        fz = 0.25 * (q0[2] + q1[2] + q2[2] + q3[2]) - center_p[2]
+        if nx * fx + ny * fy + nz * fz > 0.0:
+            q1, q3 = q3, q1
+        base = len(verts) // 3
+        for pt in (q0, q1, q2, q3):
+            verts.extend(pt)
+        tris.extend([base, base + 1, base + 2, base, base + 2, base + 3])
+
+    return verts, tris
 
 
 def _to_carla_transform(carla_mod: Any, p: CarlaPose) -> Any:
@@ -434,11 +521,32 @@ class CarlaLockstepBridge:
         spawn_fn(grass_verts, quad_tris, "grass")
         return True
 
+    def _spawn_static_obstacles(self, track_raw: dict[str, Any]) -> int:
+        """Spawn 3D static map obstacles (walls, barriers, tents, boxes) via UE 5.8 custom mesh."""
+        spawn_fn = getattr(self.world, "spawn_custom_mesh", None)
+        obstacles = track_raw.get("obstacles", [])
+        if spawn_fn is None or not obstacles:
+            return 0
+        count = 0
+        for obs in obstacles:
+            verts, tris = obstacle_box_mesh_carla(
+                obs,
+                origin_x=self.cfg.origin_x,
+                origin_y=self.cfg.origin_y,
+                origin_z=self.cfg.origin_z,
+                origin_yaw_deg=self.cfg.origin_yaw_deg,
+            )
+            material = str(obs.get("material", "sidewalk"))
+            spawn_fn(verts, tris, material)
+            count += 1
+        return count
+
     def setup_scene(self, track_raw: dict[str, Any]) -> dict[str, Any]:
-        """Spawn flat tarmac (in EmptyMap), physics-off ego, FS cones, and stereo camera rig."""
+        """Spawn flat tarmac (in EmptyMap), 3D walls/obstacles, physics-off ego, FS cones, and stereo rig."""
         asphalt_spawned = False
         if self.cfg.spawn_asphalt_pad and self.world.get_map().name.endswith("EmptyMap"):
             asphalt_spawned = self._spawn_runtime_asphalt_pad()
+        obstacles_spawned = self._spawn_static_obstacles(track_raw)
 
         sp = track_raw["start_pose"]
         ego_pose = fsdw_to_carla_pose(
@@ -500,6 +608,7 @@ class CarlaLockstepBridge:
         return {
             "map": self.world.get_map().name,
             "asphalt_pad_spawned": asphalt_spawned,
+            "obstacles_spawned": obstacles_spawned,
             "vehicle": self._ego.type_id,
             "cones_spawned": spawned_cones,
             "cameras": [c.name for c, _, _ in self._cameras],

@@ -111,6 +111,23 @@ def load_track(core: Any, path: Path) -> tuple[Any, dict[str, Any]]:
     t.cones = cones
 
     t.centerline = [core.Vec2(float(p["x"]), float(p["y"])) for p in raw.get("centerline", [])]
+
+    obstacles = []
+    for idx, o in enumerate(raw.get("obstacles", [])):
+        obs = core.StaticObstacle()
+        obs.id = int(o.get("id", idx))
+        obs.name = str(o.get("name", f"obstacle_{idx}"))
+        obs.kind = str(o.get("kind", "wall"))
+        obs.x = float(o["x"])
+        obs.y = float(o["y"])
+        obs.z = float(o.get("z", 0.0))
+        obs.yaw = float(o.get("yaw", 0.0))
+        obs.length_x = float(o["length_x"])
+        obs.width_y = float(o["width_y"])
+        obs.height_z = float(o["height_z"])
+        obs.reflectivity = float(o.get("reflectivity", 95.0))
+        obstacles.append(obs)
+    t.obstacles = obstacles
     return t, raw
 
 
@@ -184,10 +201,13 @@ def load_vehicle_profile(core: Any, path: Path) -> tuple[Any, Any, dict[str, Any
     return vp, sc, raw
 
 
-def _extract_lidar_compact(points: Any, ground_stride: int = 4) -> list[list[float]]:
-    """Keep all cone-hit returns plus every Nth ground return for compact MCAP/Rerun logging."""
+def _extract_lidar_compact(
+    points: Any, ground_stride: int = 4, obstacle_stride: int = 2
+) -> list[list[float]]:
+    """Keep all cone hits, dense static-obstacle/wall hits, and subsampled ground for MCAP/Rerun."""
     out: list[list[float]] = []
     g_idx = 0
+    o_idx = 0
     for pt in points:
         cid = int(pt.cone_id)
         if cid >= 0:
@@ -198,6 +218,16 @@ def _extract_lidar_compact(points: Any, ground_stride: int = 4) -> list[list[flo
                 round(float(pt.intensity), 1),
                 cid,
             ])
+        elif cid == -2:
+            if o_idx % obstacle_stride == 0:
+                out.append([
+                    round(float(pt.x), 3),
+                    round(float(pt.y), 3),
+                    round(float(pt.z), 3),
+                    round(float(pt.intensity), 1),
+                    -2,
+                ])
+            o_idx += 1
         else:
             if g_idx % ground_stride == 0:
                 out.append([
