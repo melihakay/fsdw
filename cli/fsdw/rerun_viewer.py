@@ -370,15 +370,26 @@ class RerunRunLogger:
         self._rec.log("telemetry/imu/ax", rr.Scalars(float(p.get("ax", 0.0))))
         self._rec.log("telemetry/imu/ay", rr.Scalars(float(p.get("ay", 0.0))))
 
-    def log_lidar_points(self, pts: list[list[float]]) -> None:
-        """Log 3D LiDAR points in base_link frame (`[x, y, z, intensity, cone_id]`)."""
+    def log_lidar_points(
+        self,
+        pts: list[list[float]],
+        *,
+        frame: str = "base_link",
+        extrinsics_xyz: tuple[float, float, float] = (1.65, 0.0, 0.35),
+    ) -> None:
+        """Log 3D LiDAR points under ``world/vehicle/lidar`` (base_link frame).
+
+        Legacy MCAPs that stored raw sensor-frame points without ``frame: "base_link"``
+        are automatically shifted by ``extrinsics_xyz`` so ground sits at z=0 and cones align.
+        """
         if not pts:
             return
         rr = self._rr
+        ox, oy, oz = (0.0, 0.0, 0.0) if frame == "base_link" else extrinsics_xyz
         positions: list[list[float]] = []
         colors: list[list[int]] = []
         for pt in pts:
-            x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+            x, y, z = float(pt[0]) + ox, float(pt[1]) + oy, float(pt[2]) + oz
             intensity = float(pt[3]) if len(pt) > 3 else 50.0
             cone_id = int(pt[4]) if len(pt) > 4 else -1
             positions.append([x, y, z])
@@ -528,7 +539,8 @@ def export_run_to_rrd(run_dir: Path, out_rrd: Path | None = None) -> Path:
         logger.set_time(t_ns * 1e-9)
         pts = p.get("pts") or []
         if pts:
-            logger.log_lidar_points(pts)
+            frame = str(p.get("frame", "lidar_link"))
+            logger.log_lidar_points(pts, frame=frame)
 
     gt_snapshots = by_topic.get("/fsdw/ground_truth/cones", [])
     gt_idx = 0

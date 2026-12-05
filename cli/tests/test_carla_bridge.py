@@ -307,3 +307,91 @@ def test_lidar_sees_wall_and_occludes_cone_behind_it(tmp_path) -> None:
     assert len(c1_pts) >= 5
     assert len(c2_pts) == 0, "Wall must occlude cone directly behind it"
     assert len(c3_pts) >= 2, "Cone beside the wall must remain visible"
+
+
+def test_extract_lidar_compact_aligns_ground_and_cones_in_world() -> None:
+    import pytest
+
+    try:
+        from fsdw.runner import (
+            REPO_ROOT,
+            _extract_lidar_compact,
+            _import_core,
+            load_rules,
+            load_track,
+            load_vehicle_profile,
+        )
+
+        core = _import_core()
+    except Exception:
+        pytest.skip("_fsdw_core not compiled in this environment")
+
+    track, raw = load_track(core, REPO_ROOT / "spec/examples/track_trackdrive.yaml")
+    rules, _ = load_rules(core, REPO_ROOT / "spec/examples/rules_fsg_2026.yaml", raw["discipline"])
+    vp, sc, _ = load_vehicle_profile(core, REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+
+    af = core.AutoFollowConfig()
+    af.target_speed_m_s = 11.0
+    af.max_lateral_accel_m_s2 = 6.5
+    af.max_accel_m_s2 = vp.max_accel_m_s2
+    af.max_decel_m_s2 = vp.max_decel_m_s2
+    af.max_steering_rad = vp.max_steering_angle_rad
+    af.wheelbase_m = vp.wheelbase_m
+
+    oc = core.OrchestratorConfig()
+    oc.dynamics_backend = "open-car-dynamics"
+    oc.drive_mode = core.DriveMode.AUTO_FOLLOW
+    oc.lidar.enabled = True
+    oc.lidar.range_noise_std_m = 0.0
+    oc.start_immediately = True
+    oc.seed = 7
+
+    orch = core.Orchestrator(track, rules, vp, sc, af, oc)
+    orch.reset(7)
+
+    # Drive 100 steps (5.0 s) into a fast turn (~11 m/s, nonzero yaw_rate)
+    st = None
+    for _ in range(100):
+        st = orch.step()
+
+    gt = st.ground_truth
+    ext = (
+        float(oc.lidar.extrinsics.x),
+        float(oc.lidar.extrinsics.y),
+        float(oc.lidar.extrinsics.z),
+        float(oc.lidar.extrinsics.roll),
+        float(oc.lidar.extrinsics.pitch),
+        float(oc.lidar.extrinsics.yaw),
+    )
+    compact = _extract_lidar_compact(
+        orch.lidar_points(),
+        lidar_extrinsics=ext,
+        vx=float(gt.vx),
+        vy=float(gt.vy),
+        yaw_rate=float(gt.yaw_rate),
+        scan_duration_s=float(oc.control_dt_s),
+    )
+    # 1. Ground points in base_link must sit at z ~= 0.0 (not -0.35 m)
+    ground_zs = [pt[2] for pt in compact if pt[4] == -1]
+    assert len(ground_zs) >= 20
+    assert abs(sum(ground_zs) / len(ground_zs)) < 0.02
+
+    # 2. Every LiDAR cone cluster transformed by gt.pose into world must align with its GT cone!
+    gt_cones = {int(c.id): (float(c.x), float(c.y)) for c in orch.live_cones()}
+    cy, sy = math.cos(float(gt.pose.yaw)), math.sin(float(gt.pose.yaw))
+    by_cid: dict[int, list[tuple[float, float, float]]] = {}
+    for xb, yb, zb, _inten, cid in compact:
+        if cid >= 0:
+            wx = float(gt.pose.x) + xb * cy - yb * sy
+            wy = float(gt.pose.y) + xb * sy + yb * cy
+            by_cid.setdefault(int(cid), []).append((wx, wy, zb))
+
+    assert len(by_cid) >= 4
+    for cid, pts in by_cid.items():
+        gx, gy = gt_cones[cid]
+        mx = sum(p[0] for p in pts) / len(pts)
+        my = sum(p[1] for p in pts) / len(pts)
+        err = math.hypot(mx - gx, my - gy)
+        # Small cone radius is 0.114 m and hits are on the front surface, so centroid error < 0.18 m
+        assert err < 0.18, f"Cone {cid} LiDAR world centroid off by {err:.3f} m"
+        assert min(p[2] for p in pts) >= -0.02 and max(p[2] for p in pts) <= 0.55

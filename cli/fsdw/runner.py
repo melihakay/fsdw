@@ -202,38 +202,84 @@ def load_vehicle_profile(core: Any, path: Path) -> tuple[Any, Any, dict[str, Any
 
 
 def _extract_lidar_compact(
-    points: Any, ground_stride: int = 4, obstacle_stride: int = 2
+    points: Any,
+    ground_stride: int = 4,
+    obstacle_stride: int = 2,
+    *,
+    lidar_extrinsics: tuple[float, float, float, float, float, float] = (1.65, 0.0, 0.35, 0.0, 0.0, 0.0),
+    vx: float = 0.0,
+    vy: float = 0.0,
+    yaw_rate: float = 0.0,
+    scan_duration_s: float = 0.05,
 ) -> list[list[float]]:
-    """Keep all cone hits, dense static-obstacle/wall hits, and subsampled ground for MCAP/Rerun."""
+    """Transform rolling-shutter LiDAR returns into deskewed end-of-scan ``base_link`` for MCAP/Rerun.
+
+    Keeps all cone hits, dense static-obstacle/wall hits, and subsampled ground returns.
+    """
+    lx, ly, lz, lroll, lpitch, lyaw = lidar_extrinsics
+    has_rot = abs(lroll) > 1e-9 or abs(lpitch) > 1e-9 or abs(lyaw) > 1e-9
+    if has_rot:
+        cr, sr = math.cos(lroll), math.sin(lroll)
+        cp, sp = math.cos(lpitch), math.sin(lpitch)
+        cy, sy = math.cos(lyaw), math.sin(lyaw)
+        r00, r01, r02 = cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr
+        r10, r11, r12 = sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr
+        r20, r21, r22 = -sp, cp * sr, cp * cr
+
+    def _to_base_end(pt: Any) -> tuple[float, float, float]:
+        px, py, pz = float(pt.x), float(pt.y), float(pt.z)
+        if has_rot:
+            xb = r00 * px + r01 * py + r02 * pz + lx
+            yb = r10 * px + r11 * py + r12 * pz + ly
+            zb = r20 * px + r21 * py + r22 * pz + lz
+        else:
+            xb = px + lx
+            yb = py + ly
+            zb = pz + lz
+        t_off = float(getattr(pt, "t", scan_duration_s))
+        dt_rem = max(0.0, float(scan_duration_s) - t_off)
+        if dt_rem > 1e-6 and (abs(vx) > 1e-6 or abs(vy) > 1e-6 or abs(yaw_rate) > 1e-6):
+            dx = xb - float(vx) * dt_rem
+            dy = yb - float(vy) * dt_rem
+            dyaw = -float(yaw_rate) * dt_rem
+            c = math.cos(dyaw)
+            s = math.sin(dyaw)
+            xb = dx * c - dy * s
+            yb = dx * s + dy * c
+        return xb, yb, zb
+
     out: list[list[float]] = []
     g_idx = 0
     o_idx = 0
     for pt in points:
         cid = int(pt.cone_id)
         if cid >= 0:
+            xb, yb, zb = _to_base_end(pt)
             out.append([
-                round(float(pt.x), 3),
-                round(float(pt.y), 3),
-                round(float(pt.z), 3),
+                round(xb, 3),
+                round(yb, 3),
+                round(zb, 3),
                 round(float(pt.intensity), 1),
                 cid,
             ])
         elif cid == -2:
             if o_idx % obstacle_stride == 0:
+                xb, yb, zb = _to_base_end(pt)
                 out.append([
-                    round(float(pt.x), 3),
-                    round(float(pt.y), 3),
-                    round(float(pt.z), 3),
+                    round(xb, 3),
+                    round(yb, 3),
+                    round(zb, 3),
                     round(float(pt.intensity), 1),
                     -2,
                 ])
             o_idx += 1
         else:
             if g_idx % ground_stride == 0:
+                xb, yb, zb = _to_base_end(pt)
                 out.append([
-                    round(float(pt.x), 3),
-                    round(float(pt.y), 3),
-                    round(float(pt.z), 3),
+                    round(xb, 3),
+                    round(yb, 3),
+                    round(zb, 3),
                     round(float(pt.intensity), 1),
                     -1,
                 ])
@@ -328,6 +374,26 @@ def run_simulation(
     oc.drive_delay_ms = float(profile_raw["actuation"].get("drive_delay_ms", 15.0))
     oc.seed = int(seed)
     oc.start_immediately = True
+    for s in profile_raw.get("sensors", []):
+        if s.get("type") == "lidar" and "extrinsics" in s:
+            ex = s["extrinsics"]
+            lp = core.Pose6Dof()
+            lp.x = float(ex.get("x", oc.lidar.extrinsics.x))
+            lp.y = float(ex.get("y", oc.lidar.extrinsics.y))
+            lp.z = float(ex.get("z", oc.lidar.extrinsics.z))
+            lp.roll = float(ex.get("roll", 0.0))
+            lp.pitch = float(ex.get("pitch", 0.0))
+            lp.yaw = float(ex.get("yaw", 0.0))
+            oc.lidar.extrinsics = lp
+            break
+    lidar_ext_tuple = (
+        float(oc.lidar.extrinsics.x),
+        float(oc.lidar.extrinsics.y),
+        float(oc.lidar.extrinsics.z),
+        float(oc.lidar.extrinsics.roll),
+        float(oc.lidar.extrinsics.pitch),
+        float(oc.lidar.extrinsics.yaw),
+    )
 
     orch = core.Orchestrator(track, rules, vp, sensor_cfg, af, oc)
 
@@ -522,7 +588,14 @@ def run_simulation(
             det_cones_list = None
             plan_pts = None
             if rich_recording or live_logger is not None:
-                lidar_compact = _extract_lidar_compact(orch.lidar_points())
+                lidar_compact = _extract_lidar_compact(
+                    orch.lidar_points(),
+                    lidar_extrinsics=lidar_ext_tuple,
+                    vx=float(gt.vx),
+                    vy=float(gt.vy),
+                    yaw_rate=float(gt.yaw_rate),
+                    scan_duration_s=float(oc.control_dt_s),
+                )
                 det_cones_list = [
                     {
                         "id": int(c.id),
@@ -537,7 +610,9 @@ def run_simulation(
                 plan_pts = _extract_local_plan(cl_pts, bool(track.closed_loop), gt.pose.x, gt.pose.y)
 
             if rich_recording and ch_lidar is not None and ch_perc is not None and ch_plan is not None and ch_gt_cones is not None:
-                writer.write_json_message(ch_lidar, t_ns, {"pts": lidar_compact or []}, sequence=seq)
+                writer.write_json_message(
+                    ch_lidar, t_ns, {"frame": "base_link", "pts": lidar_compact or []}, sequence=seq
+                )
                 writer.write_json_message(ch_perc, t_ns, {"cones": det_cones_list or []}, sequence=seq)
                 writer.write_json_message(ch_plan, t_ns, {"points": plan_pts or []}, sequence=seq)
                 if step_out.race.cones_hit != last_cones_hit:
