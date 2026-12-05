@@ -294,9 +294,11 @@ class CarlaBridgeConfig:
     fixed_delta_seconds: float = 0.05
     origin_x: float = 0.0
     origin_y: float = 0.0
-    origin_z: float = 0.5
+    origin_z: float = 0.0
     origin_yaw_deg: float = 0.0
     spawn_cones: bool = True
+    spawn_asphalt_pad: bool = True
+    asphalt_pad_size_m: float = 400.0
     cameras: list[CameraSpec] = field(default_factory=lambda: default_stereo_rig(1280, 720))
 
 
@@ -400,8 +402,44 @@ class CarlaLockstepBridge:
         self._knocked_cone_ids: set[int] = set()
         self._cameras: list[tuple[CameraSpec, Any, queue.Queue[Any]]] = []
 
+    def _spawn_runtime_asphalt_pad(self) -> bool:
+        """Spawn a flat tarmac pad + surrounding grass apron at z=0 in EmptyMap via UE 5.8 RPC."""
+        spawn_fn = getattr(self.world, "spawn_custom_mesh", None)
+        if spawn_fn is None:
+            return False
+        half_road = 0.5 * float(self.cfg.asphalt_pad_size_m)
+        half_grass = half_road + 250.0
+        z_road = float(self.cfg.origin_z)
+        z_grass = z_road - 0.03
+        cx, cy = float(self.cfg.origin_x), float(self.cfg.origin_y)
+
+        # Flat asphalt quad at exact z = origin_z (matches _fsdw_core ground z=0.0)
+        road_verts = [
+            cx - half_road, cy - half_road, z_road,
+            cx + half_road, cy - half_road, z_road,
+            cx + half_road, cy + half_road, z_road,
+            cx - half_road, cy + half_road, z_road,
+        ]
+        # Counter-clockwise / double-sided triangles so ground is visible from above regardless of winding
+        quad_tris = [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]
+        spawn_fn(road_verts, quad_tris, "road")
+
+        # Wide grass surround slightly below road level so horizon looks like a real FS airfield
+        grass_verts = [
+            cx - half_grass, cy - half_grass, z_grass,
+            cx + half_grass, cy - half_grass, z_grass,
+            cx + half_grass, cy + half_grass, z_grass,
+            cx - half_grass, cy + half_grass, z_grass,
+        ]
+        spawn_fn(grass_verts, quad_tris, "grass")
+        return True
+
     def setup_scene(self, track_raw: dict[str, Any]) -> dict[str, Any]:
-        """Spawn physics-off ego vehicle, FS track cones, and configured camera rig."""
+        """Spawn flat tarmac (in EmptyMap), physics-off ego, FS cones, and stereo camera rig."""
+        asphalt_spawned = False
+        if self.cfg.spawn_asphalt_pad and self.world.get_map().name.endswith("EmptyMap"):
+            asphalt_spawned = self._spawn_runtime_asphalt_pad()
+
         sp = track_raw["start_pose"]
         ego_pose = fsdw_to_carla_pose(
             float(sp["x"]),
@@ -461,6 +499,7 @@ class CarlaLockstepBridge:
 
         return {
             "map": self.world.get_map().name,
+            "asphalt_pad_spawned": asphalt_spawned,
             "vehicle": self._ego.type_id,
             "cones_spawned": spawned_cones,
             "cameras": [c.name for c, _, _ in self._cameras],
