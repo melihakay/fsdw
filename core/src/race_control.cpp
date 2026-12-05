@@ -152,6 +152,7 @@ void RaceControl::update(const VehicleDynamicsState& state, double dt, bool rank
     }
 
     check_cone_hits(state);
+    update_cone_dynamics(state, dt);
     check_off_course(state);
     progress_ = compute_progress(state.pose);
 
@@ -276,13 +277,15 @@ void RaceControl::check_cone_hits(const VehicleDynamicsState& state) {
   // Oriented car bounding box check in car body frame (base_link at rear axle).
   const double cos_y = std::cos(-state.pose.yaw);
   const double sin_y = std::sin(-state.pose.yaw);
+  const double cos_w = std::cos(state.pose.yaw);
+  const double sin_w = std::sin(state.pose.yaw);
   const double rear_overhang = 0.55;
   const double x_min = -rear_overhang;
   const double x_max = rules_.vehicle_length_m - rear_overhang;
   const double y_half = 0.5 * rules_.vehicle_width_m;
 
   for (auto& cone : cones_) {
-    if (cone.knocked_over) continue;
+    if (cone.dragged) continue;
     const double dx = cone.x - state.pose.x;
     const double dy = cone.y - state.pose.y;
     const double lx = dx * cos_y - dy * sin_y;
@@ -294,14 +297,101 @@ void RaceControl::check_cone_hits(const VehicleDynamicsState& state) {
     const double cy = std::max(-y_half, std::min(ly, y_half));
     const double dist_sq = (lx - cx) * (lx - cx) + (ly - cy) * (ly - cy);
     if (dist_sq <= r * r) {
-      cone.knocked_over = true;
-      total_cones_hit_++;
-      lap_cones_hit_++;
-      total_penalty_time_ += rules_.cone_hit_penalty_s;
-      lap_penalty_time_ += rules_.cone_hit_penalty_s;
-      pending_events_.push_back(RaceEvent{
-          state.time, RaceEventType::ConeHit, cone.id, rules_.cone_hit_penalty_s,
-          Vec3{cone.x, cone.y, cone.z}, "cone_down_or_out"});
+      const bool first_hit = !cone.knocked_over;
+      if (first_hit) {
+        cone.knocked_over = true;
+        total_cones_hit_++;
+        lap_cones_hit_++;
+        total_penalty_time_ += rules_.cone_hit_penalty_s;
+        lap_penalty_time_ += rules_.cone_hit_penalty_s;
+      }
+
+      // Direct front-nose / front-wing impact captures and drags the cone on the nose,
+      // directly in front of a nose-mounted LiDAR (realistic FSG cone-on-nose occlusion).
+      const bool nose_capture =
+          (lx >= x_max - 0.65) && (std::abs(ly) <= 0.42) && (state.vx > 0.5);
+      if (nose_capture && first_hit) {
+        cone.dragged = true;
+        cone.drag_local_x = std::max(1.88, std::min(x_max + 0.06, std::max(lx, 1.96)));
+        cone.drag_local_y = std::max(-0.28, std::min(0.28, ly));
+        cone.drag_local_z = 0.14;
+        cone.pitch = 1.15;  // tilted back against the nosecone (~66 deg)
+        cone.roll = 0.0;
+        cone.yaw = state.pose.yaw;
+        cone.vx = 0.0;
+        cone.vy = 0.0;
+        pending_events_.push_back(RaceEvent{
+            state.time, RaceEventType::ConeHit, cone.id, rules_.cone_hit_penalty_s,
+            Vec3{cone.x, cone.y, cone.z}, "cone_dragged_on_nose"});
+      } else {
+        // Side/wheel/secondary hit: tip cone onto asphalt and impart deterministic slide impulse
+        const double side_sign = (ly >= 0.0) ? 1.0 : -1.0;
+        const double v_fwd = std::max(0.5, state.vx * 0.65);
+        const double v_lat = side_sign * (2.2 + 0.25 * std::abs(state.vx));
+        cone.vx = v_fwd * cos_w - v_lat * sin_w;
+        cone.vy = v_fwd * sin_w + v_lat * cos_w;
+        cone.z = 0.08;
+        cone.pitch = 1.48;  // lying flat on ground (~85 deg)
+        cone.roll = 0.0;
+        cone.yaw = std::atan2(cone.vy, cone.vx);
+        // Nudge outside chassis overlap so cone visibly clears the bodywork
+        const double push_ly = side_sign * (y_half + r + 0.08);
+        if (std::abs(ly) < y_half + r) {
+          cone.x = state.pose.x + lx * cos_w - push_ly * sin_w;
+          cone.y = state.pose.y + lx * sin_w + push_ly * cos_w;
+        }
+        if (first_hit) {
+          pending_events_.push_back(RaceEvent{
+              state.time, RaceEventType::ConeHit, cone.id, rules_.cone_hit_penalty_s,
+              Vec3{cone.x, cone.y, cone.z}, "cone_down_or_out"});
+        }
+      }
+    }
+  }
+}
+
+void RaceControl::update_cone_dynamics(const VehicleDynamicsState& state, double dt) {
+  if (dt <= 0.0) return;
+  const double cos_w = std::cos(state.pose.yaw);
+  const double sin_w = std::sin(state.pose.yaw);
+  const double ay_abs = std::abs(state.vx * state.yaw_rate);
+  constexpr double kAsphaltSlideDecel = 6.5;  // rubber cone base on tarmac (mu ~ 0.66)
+
+  for (auto& cone : cones_) {
+    if (cone.dragged) {
+      // High lateral cornering or coming to a stop/reverse shakes the wedged cone loose
+      if (ay_abs > 5.5 || state.vx < 0.25) {
+        cone.dragged = false;
+        const double drop_side = (state.yaw_rate >= 0.0) ? -1.0 : 1.0;
+        const double v_fwd = std::max(0.0, state.vx * 0.7);
+        const double v_lat = drop_side * 1.6;
+        cone.vx = v_fwd * cos_w - v_lat * sin_w;
+        cone.vy = v_fwd * sin_w + v_lat * cos_w;
+        cone.z = 0.08;
+        cone.pitch = 1.48;
+        cone.yaw = (std::hypot(cone.vx, cone.vy) > 0.1) ? std::atan2(cone.vy, cone.vx) : state.pose.yaw;
+      } else {
+        cone.x = state.pose.x + cone.drag_local_x * cos_w - cone.drag_local_y * sin_w;
+        cone.y = state.pose.y + cone.drag_local_x * sin_w + cone.drag_local_y * cos_w;
+        cone.z = state.pose.z + cone.drag_local_z;
+        cone.yaw = state.pose.yaw;
+      }
+      continue;
+    }
+
+    if (cone.knocked_over) {
+      const double speed = std::hypot(cone.vx, cone.vy);
+      if (speed > 1e-3) {
+        cone.x += cone.vx * dt;
+        cone.y += cone.vy * dt;
+        const double new_speed = std::max(0.0, speed - kAsphaltSlideDecel * dt);
+        const double scale = new_speed / speed;
+        cone.vx *= scale;
+        cone.vy *= scale;
+      } else {
+        cone.vx = 0.0;
+        cone.vy = 0.0;
+      }
     }
   }
 }

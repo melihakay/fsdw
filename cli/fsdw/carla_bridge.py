@@ -24,6 +24,16 @@ from typing import Any
 
 from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_track, load_vehicle_profile
 
+# Prefer MIT-licensed FSG-2026 cones from the FsdwAssets content pack when installed,
+# falling back cleanly to CARLA 1.0's bundled cone/bollard props.
+PREFERRED_FSG_CONE_BLUEPRINTS: dict[str, str] = {
+    "blue": "static.prop.fsg_cone_blue",
+    "yellow": "static.prop.fsg_cone_yellow",
+    "orange_small": "static.prop.fsg_cone_orange_small",
+    "orange_large": "static.prop.fsg_cone_orange_large",
+    "unknown": "static.prop.fsg_cone_orange_small",
+}
+
 DEFAULT_CONE_BLUEPRINTS: dict[str, str] = {
     "blue": "static.prop.trafficcone01",
     "yellow": "static.prop.trafficcone02",
@@ -331,14 +341,16 @@ def _to_carla_transform(carla_mod: Any, p: CarlaPose) -> Any:
 
 
 def _select_cone_blueprint(bp_lib: Any, color: str) -> Any:
-    pref = DEFAULT_CONE_BLUEPRINTS.get(color, "static.prop.constructioncone")
-    try:
-        return bp_lib.find(pref)
-    except Exception:
-        matches = bp_lib.filter("*cone*")
-        if not matches:
-            raise RuntimeError("No cone blueprints found in CARLA blueprint library")
-        return matches[0]
+    for mapping in (PREFERRED_FSG_CONE_BLUEPRINTS, DEFAULT_CONE_BLUEPRINTS):
+        pref = mapping.get(color, "static.prop.constructioncone")
+        try:
+            return bp_lib.find(pref)
+        except Exception:
+            continue
+    matches = bp_lib.filter("*cone*")
+    if not matches:
+        raise RuntimeError("No cone blueprints found in CARLA blueprint library")
+    return matches[0]
 
 
 def _select_vehicle_blueprint(bp_lib: Any, preferred: str) -> Any:
@@ -455,29 +467,52 @@ class CarlaLockstepBridge:
         }
 
     def sync_knocked_cones(self, live_cones: Any) -> int:
-        """Tip over any cones marked knocked_over by ``_fsdw_core`` so LiDAR and CARLA always agree."""
-        newly_knocked = 0
+        """Sync live 6-DOF poses of knocked, sliding, and nose-dragged cones from ``_fsdw_core``.
+
+        Updates every disturbed cone every tick so sliding cones and cones wedged/dragged
+        on the front nosecone stay in exact 6-DOF lockstep between LiDAR and CARLA cameras.
+        """
+        updated = 0
         for c in live_cones:
             cid = int(c.id)
-            if bool(c.knocked_over) and cid not in self._knocked_cone_ids:
+            if not bool(c.knocked_over):
+                continue
+            entry = self._cone_actors.get(cid)
+            if entry is None:
+                continue
+            actor, last_pose = entry
+            roll = float(getattr(c, "roll", 0.0))
+            pitch = float(getattr(c, "pitch", 1.48))
+            yaw = float(getattr(c, "yaw", 0.0))
+            new_pose = fsdw_to_carla_pose(
+                float(c.x),
+                float(c.y),
+                float(c.z),
+                roll_rad=roll,
+                pitch_rad=pitch,
+                yaw_rad=yaw,
+                origin_x=self.cfg.origin_x,
+                origin_y=self.cfg.origin_y,
+                origin_z=self.cfg.origin_z,
+                origin_yaw_deg=self.cfg.origin_yaw_deg,
+            )
+            moved = (
+                cid not in self._knocked_cone_ids
+                or abs(new_pose.x - last_pose.x) > 1e-3
+                or abs(new_pose.y - last_pose.y) > 1e-3
+                or abs(new_pose.z - last_pose.z) > 1e-3
+                or abs(new_pose.yaw_deg - last_pose.yaw_deg) > 0.25
+                or abs(new_pose.pitch_deg - last_pose.pitch_deg) > 0.25
+            )
+            if moved:
                 self._knocked_cone_ids.add(cid)
-                entry = self._cone_actors.get(cid)
-                if entry is not None:
-                    actor, orig_pose = entry
-                    tipped = CarlaPose(
-                        x=orig_pose.x,
-                        y=orig_pose.y,
-                        z=orig_pose.z + 0.12,
-                        roll_deg=0.0,
-                        pitch_deg=90.0,
-                        yaw_deg=orig_pose.yaw_deg,
-                    )
-                    try:
-                        actor.set_transform(_to_carla_transform(self._carla, tipped))
-                        newly_knocked += 1
-                    except Exception:
-                        pass
-        return newly_knocked
+                try:
+                    actor.set_transform(_to_carla_transform(self._carla, new_pose))
+                    self._cone_actors[cid] = (actor, new_pose)
+                    updated += 1
+                except Exception:
+                    pass
+        return updated
 
     def step_pose(
         self,

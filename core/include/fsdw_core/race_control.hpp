@@ -41,6 +41,7 @@ class RaceControl {
  private:
   void check_timing_lines(const Pose6Dof& prev, const Pose6Dof& curr, double prev_t, double curr_t, bool ranked);
   void check_cone_hits(const VehicleDynamicsState& state);
+  void update_cone_dynamics(const VehicleDynamicsState& state, double dt);
   void check_off_course(const VehicleDynamicsState& state);
   void check_stop_after_finish(const VehicleDynamicsState& state);
   double compute_progress(const Pose6Dof& pose) const;

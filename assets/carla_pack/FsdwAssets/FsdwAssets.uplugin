@@ -1,0 +1,12 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "FsdwAssets",
+  "Description": "MIT-licensed Formula Student Driverless (FSG-2026) cone props and flat asphalt pad for CARLA 1.0 (UE 5.8).",
+  "Category": "CARLA Content Packs",
+  "CreatedBy": "FSD Workbench",
+  "CanContainContent": true,
+  "IsBetaVersion": false,
+  "Installed": false
+}

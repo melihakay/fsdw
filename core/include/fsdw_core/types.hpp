@@ -121,6 +121,15 @@ struct Cone {
   double z{0.0};
   ConeColor color{ConeColor::Unknown};
   bool knocked_over{false};
+  double roll{0.0};
+  double pitch{0.0};
+  double yaw{0.0};
+  double vx{0.0};
+  double vy{0.0};
+  bool dragged{false};
+  double drag_local_x{0.0};
+  double drag_local_y{0.0};
+  double drag_local_z{0.0};
 };
 
 struct TimingLine {

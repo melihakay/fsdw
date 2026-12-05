@@ -1,0 +1,24 @@
+{
+  "Props": [
+    {
+      "Name": "fsg_cone_blue",
+      "Mesh": "/FsdwAssets/Static/FSG/fsg_cone_blue.fsg_cone_blue",
+      "Size": "Tiny"
+    },
+    {
+      "Name": "fsg_cone_yellow",
+      "Mesh": "/FsdwAssets/Static/FSG/fsg_cone_yellow.fsg_cone_yellow",
+      "Size": "Tiny"
+    },
+    {
+      "Name": "fsg_cone_orange_small",
+      "Mesh": "/FsdwAssets/Static/FSG/fsg_cone_orange_small.fsg_cone_orange_small",
+      "Size": "Tiny"
+    },
+    {
+      "Name": "fsg_cone_orange_large",
+      "Mesh": "/FsdwAssets/Static/FSG/fsg_cone_orange_large.fsg_cone_orange_large",
+      "Size": "Small"
+    }
+  ]
+}

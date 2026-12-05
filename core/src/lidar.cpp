@@ -212,7 +212,8 @@ void LidarRaycaster::cast_slice(
     const double dx = c.x - sensor_orig.x;
     const double dy = c.y - sensor_orig.y;
     const double d2 = dx * dx + dy * dy;
-    if (d2 > max_r2 || d2 < 0.04) continue;
+    const double min_d2 = c.dragged ? 0.005 : 0.04;
+    if (d2 > max_r2 || d2 < min_d2) continue;
     const Vec3 local = rot_sensor.mul_transpose({dx, dy, c.z - sensor_orig.z});
     const double az = std::atan2(local.y, local.x);
     const double dist_xy = std::hypot(local.x, local.y);
@@ -220,11 +221,12 @@ void LidarRaycaster::cast_slice(
     const bool is_large = (c.color == ConeColor::OrangeLarge);
     const double r_base = is_large ? cfg_.large_cone_radius_m : cfg_.small_cone_radius_m;
     const double h_upright = is_large ? cfg_.large_cone_height_m : cfg_.small_cone_height_m;
-    // Toppled cones lie flat on the ground (~0.13 m tall, slightly wider footprint)
-    const double h = c.knocked_over ? 0.13 : h_upright;
-    const double r_eff = c.knocked_over ? (r_base * 1.4) : r_base;
-    const double r_top = c.knocked_over ? (r_eff * 0.8) : (is_large ? 0.030 : 0.025);
-    const double span = std::atan2(r_eff + 0.05, std::max(0.2, dist_xy)) + 0.03;
+    // Dragged cones wedged on the nose present full upright height right in front of the LiDAR,
+    // occluding forward beams; toppled cones on the asphalt lie flat (~0.13 m tall).
+    const double h = c.dragged ? h_upright : (c.knocked_over ? 0.13 : h_upright);
+    const double r_eff = c.dragged ? (r_base * 1.30) : (c.knocked_over ? (r_base * 1.4) : r_base);
+    const double r_top = c.dragged ? (r_eff * 0.65) : (c.knocked_over ? (r_eff * 0.8) : (is_large ? 0.030 : 0.025));
+    const double span = std::atan2(r_eff + 0.05, std::max(0.10, dist_xy)) + 0.04;
 
     if (az + span < cfg_.h_fov_min_rad || az - span > cfg_.h_fov_max_rad) continue;
     active.push_back({&c, r_eff, r_top, h, c.z, az, span});
@@ -267,20 +269,23 @@ void LidarRaycaster::cast_slice(
         }
       }
 
-      // 2. Cone frustum intersections
+      // 2. Cone frustum intersections (dragged nose cones also occlude inside the near blind zone)
+      bool occluded_in_blind_zone = false;
       for (const ActiveCone* ac : col_cones) {
         double t_c = 0.0;
         double z_rel = 0.0;
+        const double t_min_cone = ac->cone->dragged ? 0.05 : cfg_.min_range_m;
         if (intersect_frustum(
                 sensor_orig, dir_world, ac->cone->x, ac->cone->y, ac->z0,
-                ac->r_base, ac->r_top, ac->height, cfg_.min_range_m, best_t, t_c, z_rel)) {
+                ac->r_base, ac->r_top, ac->height, t_min_cone, best_t, t_c, z_rel)) {
           best_t = t_c;
           best_intensity = cone_intensity(ac->cone->color, z_rel, ac->height);
           best_cone_id = ac->cone->id;
+          occluded_in_blind_zone = (ac->cone->dragged && t_c < cfg_.min_range_m);
         }
       }
 
-      if (best_t <= cfg_.max_range_m) {
+      if (best_t <= cfg_.max_range_m && !occluded_in_blind_zone) {
         const double noisy_t = std::max(cfg_.min_range_m, best_t + cfg_.range_noise_std_m * normal_(rng_));
         LidarPoint pt{};
         pt.x = static_cast<float>(dir_local.x * noisy_t);

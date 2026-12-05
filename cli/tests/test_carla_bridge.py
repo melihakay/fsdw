@@ -94,3 +94,93 @@ def test_lidar_motion_deskew_compensates_rolling_shutter() -> None:
     assert abs(xb - (5.0 + 1.65 - 0.40)) < 1e-6
     assert abs(yb - (-2.0)) < 1e-6
     assert abs(zb - 0.35) < 1e-6
+
+
+def test_cone_nose_drag_lidar_occlusion_and_side_slide() -> None:
+    import pytest
+
+    try:
+        from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_vehicle_profile
+
+        core = _import_core()
+    except Exception:
+        pytest.skip("_fsdw_core not compiled in this environment")
+
+    rules, _ = load_rules(core, REPO_ROOT / "spec/examples/rules_fsg_2026.yaml", "acceleration")
+    vp, sc, _ = load_vehicle_profile(core, REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+
+    track = core.Track()
+    track.name = "cone-interaction-test"
+    track.discipline = "acceleration"
+    track.closed_loop = False
+    sp = core.Pose6Dof()
+    track.start_pose = sp
+
+    # Cone 1 directly on nose centerline -> dragged on nose; Cone 2 behind it -> occluded from LiDAR!
+    # Cone 3 clipped by side bodywork -> knocked over and slides outward (not dragged).
+    c1 = core.Cone()
+    c1.id, c1.x, c1.y, c1.z, c1.color = 1, 6.0, 0.02, 0.0, core.ConeColor.BLUE
+    c2 = core.Cone()
+    c2.id, c2.x, c2.y, c2.z, c2.color = 2, 18.0, 0.02, 0.0, core.ConeColor.YELLOW
+    c3 = core.Cone()
+    c3.id, c3.x, c3.y, c3.z, c3.color = 3, 4.5, 0.72, 0.0, core.ConeColor.ORANGE_SMALL
+    track.cones = [c1, c2, c3]
+    track.centerline = [core.Vec2(0.0, 0.0), core.Vec2(40.0, 0.0)]
+
+    af = core.AutoFollowConfig()
+    oc = core.OrchestratorConfig()
+    oc.dynamics_backend = "single-track-mf"
+    oc.clock_mode = core.ClockMode.STEP_SYNCED
+    oc.drive_mode = core.DriveMode.AUTONOMOUS
+    oc.lidar.enabled = True
+    lp = core.Pose6Dof()
+    lp.x, lp.y, lp.z = 1.65, 0.0, 0.35
+    oc.lidar.extrinsics = lp
+    oc.start_immediately = True
+    oc.seed = 7
+
+    orch = core.Orchestrator(track, rules, vp, sc, af, oc)
+    orch.reset(7)
+
+    # First check: before hitting Cone 1, let's drive straight until x > 10 m
+    cmd = core.ControlCommand()
+    cmd.longitudinal_mode = core.LongitudinalMode.ACCELERATION
+    cmd.steering_angle = 0.0
+    cmd.acceleration = 6.0
+
+    dragged_seen = False
+    occluded_cone2 = False
+    for _ in range(45):  # 2.25 s -> ~15 m travel
+        cmd.stamp = orch.sim_time()
+        st = orch.step(cmd)
+        cones = {int(c.id): c for c in orch.live_cones()}
+        if cones[1].dragged and st.ground_truth.pose.x > 8.0:
+            dragged_seen = True
+            # Cone 1 must ride ahead on the car's nosecone
+            assert cones[1].x > st.ground_truth.pose.x + 1.5
+            # Cone 2 directly ahead at 18 m must be occluded by Cone 1 wedged in front of LiDAR!
+            hits_c2 = [p for p in orch.lidar_points() if int(p.cone_id) == 2]
+            if len(hits_c2) == 0:
+                occluded_cone2 = True
+            break
+
+    assert dragged_seen, "Front-center cone impact should wedge and drag cone on nose"
+    assert occluded_cone2, "Nose-dragged cone must occlude forward LiDAR beams to cones behind it"
+
+    cones_mid = {int(c.id): c for c in orch.live_cones()}
+    assert cones_mid[3].knocked_over is True
+    assert cones_mid[3].dragged is False
+    assert cones_mid[3].y > 0.85, "Side-clipped cone should slide outward off bodywork"
+
+    # Now steer hard to generate |ay| > 5.5 m/s^2 and shake Cone 1 off the nose
+    cmd.steering_angle = 0.35
+    cmd.acceleration = 1.0
+    shed = False
+    for _ in range(25):
+        cmd.stamp = orch.sim_time()
+        orch.step(cmd)
+        cones = {int(c.id): c for c in orch.live_cones()}
+        if not cones[1].dragged:
+            shed = True
+            break
+    assert shed, "Hard cornering should shed the nose-dragged cone back onto the asphalt"

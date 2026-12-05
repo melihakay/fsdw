@@ -132,8 +132,17 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .def_readwrite("x", &Cone::x)
       .def_readwrite("y", &Cone::y)
       .def_readwrite("z", &Cone::z)
+      .def_readwrite("roll", &Cone::roll)
+      .def_readwrite("pitch", &Cone::pitch)
+      .def_readwrite("yaw", &Cone::yaw)
+      .def_readwrite("vx", &Cone::vx)
+      .def_readwrite("vy", &Cone::vy)
       .def_readwrite("color", &Cone::color)
-      .def_readwrite("knocked_over", &Cone::knocked_over);
+      .def_readwrite("knocked_over", &Cone::knocked_over)
+      .def_readwrite("dragged", &Cone::dragged)
+      .def_readwrite("drag_local_x", &Cone::drag_local_x)
+      .def_readwrite("drag_local_y", &Cone::drag_local_y)
+      .def_readwrite("drag_local_z", &Cone::drag_local_z);
 
   py::class_<TimingLine>(m, "TimingLine")
       .def(py::init<>())

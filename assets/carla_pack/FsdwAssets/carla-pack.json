@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "FsdwAssets",
+  "version": "0.1.0",
+  "base_release": "carla-1.0-Linux",
+  "description": "MIT-licensed FSG-2026 Formula Student blue/yellow/orange cones and 400m flat asphalt pad.",
+  "license": "MIT",
+  "props": [
+    "static.prop.fsg_cone_blue",
+    "static.prop.fsg_cone_yellow",
+    "static.prop.fsg_cone_orange_small",
+    "static.prop.fsg_cone_orange_large"
+  ],
+  "maps": [
+    "FsgAsphaltPad"
+  ]
+}
