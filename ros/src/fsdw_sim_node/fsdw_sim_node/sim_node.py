@@ -289,11 +289,11 @@ class FsdwSimNode(Node):
         self.create_service(SetBool, "/fsdw/sim/pause", self._srv_pause)
         self.create_service(Trigger, "/fsdw/sim/stop", self._srv_stop)
 
-        self._publish_static_tf()
-        self._publish_gt_centerline()
-
         if self._enable_carla:
             self._init_carla_bridge(qos_sensor)
+
+        self._publish_static_tf()
+        self._publish_gt_centerline()
 
         if self._ecu_spec:
             from fsdw.plugins import load_ecu_link
@@ -360,13 +360,20 @@ class FsdwSimNode(Node):
         from fsdw.carla_bridge import carla_bgra_to_jpeg, carla_bgra_to_rgb24
 
         frames = self._carla_bridge.step_pose(
-            gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw
+            gt.pose.x,
+            gt.pose.y,
+            gt.pose.z,
+            gt.pose.roll,
+            gt.pose.pitch,
+            gt.pose.yaw,
+            live_cones=self._orch.live_cones(),
         )
         for cam_name, img in frames.items():
             entry = self._carla_cam_pubs.get(cam_name)
             if entry is None:
                 continue
-            hdr = Header(stamp=stamp, frame_id=cam_name)
+            # Per ROS 2 REP-103, Image/CompressedImage/CameraInfo use the optical frame
+            hdr = Header(stamp=stamp, frame_id=f"{cam_name}_optical")
             idict = entry["info_dict"]
             ci = CameraInfo()
             ci.header = hdr
@@ -521,6 +528,31 @@ class FsdwSimNode(Node):
                 float(ext["roll"]), float(ext["pitch"]), float(ext["yaw"])
             )
             tf_msg.transforms.append(ts)
+
+        # Publish CARLA stereo camera + REP-103 optical frames atomically in /tf_static
+        if self._carla_cam_pubs:
+            from fsdw.carla_bridge import camera_spec_to_ros_extrinsics
+
+            for cam_name, entry in self._carla_cam_pubs.items():
+                ext = camera_spec_to_ros_extrinsics(entry["spec"])
+                ts_link = TransformStamped()
+                ts_link.header.stamp = _to_ros_time(0.0)
+                ts_link.header.frame_id = "base_link"
+                ts_link.child_frame_id = cam_name
+                ts_link.transform.translation.x = ext["x"]
+                ts_link.transform.translation.y = ext["y"]
+                ts_link.transform.translation.z = ext["z"]
+                ts_link.transform.rotation = _euler_to_quat(ext["roll"], ext["pitch"], ext["yaw"])
+                tf_msg.transforms.append(ts_link)
+
+                # REP-103 optical frame: +Z fwd, +X right, +Y down => q = (-0.5, 0.5, -0.5, 0.5)
+                ts_opt = TransformStamped()
+                ts_opt.header.stamp = _to_ros_time(0.0)
+                ts_opt.header.frame_id = cam_name
+                ts_opt.child_frame_id = f"{cam_name}_optical"
+                ts_opt.transform.rotation = Quaternion(x=-0.5, y=0.5, z=-0.5, w=0.5)
+                tf_msg.transforms.append(ts_opt)
+
         if tf_msg.transforms:
             self._pub_tf_static.publish(tf_msg)
 

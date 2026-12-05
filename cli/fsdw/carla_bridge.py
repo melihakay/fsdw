@@ -92,6 +92,169 @@ def pinhole_camera_info_dict(spec: CameraSpec, baseline_offset_m: float = 0.0) -
     }
 
 
+def camera_spec_to_ros_extrinsics(spec: CameraSpec) -> dict[str, float]:
+    """Convert a CARLA local-vehicle CameraSpec into ROS right-handed ``base_link`` ENU extrinsics.
+
+    CARLA vehicle frame: +X forward, +Y right, +Z up, +pitch nose-up, +yaw CW.
+    ROS ``base_link``:   +X forward, +Y left,  +Z up, +pitch nose-down, +yaw CCW.
+    """
+    return {
+        "x": float(spec.x),
+        "y": -float(spec.y),
+        "z": float(spec.z),
+        "roll": math.radians(float(spec.roll_deg)),
+        "pitch": -math.radians(float(spec.pitch_deg)),
+        "yaw": -math.radians(float(spec.yaw_deg)),
+    }
+
+
+def project_base_link_point_to_camera(
+    x_b: float,
+    y_b: float,
+    z_b: float,
+    spec: CameraSpec,
+) -> tuple[float, float, float] | None:
+    """Project a 3D point in ROS ``base_link`` ENU into pixel ``(u, v, depth_m)`` of ``spec``.
+
+    Returns ``None`` if the point lies behind the camera (``depth_m <= 0.05``).
+    Uses the exact inverse of ``camera_spec_to_ros_extrinsics`` + REP-103 optical axes
+    (+Z forward, +X right, +Y down) and ``pinhole_camera_info_dict``.
+    """
+    ext = camera_spec_to_ros_extrinsics(spec)
+    dx = float(x_b) - ext["x"]
+    dy = float(y_b) - ext["y"]
+    dz = float(z_b) - ext["z"]
+
+    # R_base_cam = Rz(yaw) * Ry(pitch) * Rx(roll); transform base_link -> camera_link via R^T
+    cr, sr = math.cos(ext["roll"]), math.sin(ext["roll"])
+    cp, sp = math.cos(ext["pitch"]), math.sin(ext["pitch"])
+    cy, sy = math.cos(ext["yaw"]), math.sin(ext["yaw"])
+
+    r00 = cy * cp
+    r01 = cy * sp * sr - sy * cr
+    r02 = cy * sp * cr + sy * sr
+    r10 = sy * cp
+    r11 = sy * sp * sr + cy * cr
+    r12 = sy * sp * cr - cy * sr
+    r20 = -sp
+    r21 = cp * sr
+    r22 = cp * cr
+
+    xc = r00 * dx + r10 * dy + r20 * dz
+    yc = r01 * dx + r11 * dy + r21 * dz
+    zc = r02 * dx + r12 * dy + r22 * dz
+
+    # REP-103 camera_link (+X fwd, +Y left, +Z up) -> camera_optical (+Z fwd, +X right, +Y down)
+    x_opt = -yc
+    y_opt = -zc
+    z_opt = xc
+    if z_opt <= 0.05:
+        return None
+
+    info = pinhole_camera_info_dict(spec)
+    fx = info["k"][0]
+    fy = info["k"][4]
+    cx = info["k"][2]
+    cy_px = info["k"][5]
+    u = fx * (x_opt / z_opt) + cx
+    v = fy * (y_opt / z_opt) + cy_px
+    return (u, v, z_opt)
+
+
+def deskew_lidar_points_to_scan_end(
+    lidar_points: list[tuple[float, float, float, float, int]],
+    *,
+    lidar_extrinsics_xyz: tuple[float, float, float],
+    vx: float,
+    vy: float,
+    yaw_rate: float,
+    scan_duration_s: float = 0.05,
+) -> list[tuple[float, float, float, int]]:
+    """Motion-compensate rolling-shutter LiDAR returns to end-of-scan ``base_link`` pose.
+
+    ``_fsdw_core`` sweeps LiDAR azimuth slices across ``[t_start, t_end]`` while the car
+    moves, stamping each point with ``t_offset = t_hit - t_start``. Because CARLA's
+    global-shutter stereo cameras snap at ``t_end``, deskewing by ``dt_rem = scan_duration_s - t_offset``
+    aligns rolling-shutter LiDAR returns to exact pixel lockstep with CARLA images.
+
+    Input items: ``(x_lidar, y_lidar, z_lidar, t_offset_s, cone_id)``.
+    Returns ``(x_base, y_base, z_base, cone_id)`` at ``t_end``.
+    """
+    lx, ly, lz = lidar_extrinsics_xyz
+    out: list[tuple[float, float, float, int]] = []
+    for px, py, pz, t_off, cid in lidar_points:
+        dt_rem = max(0.0, float(scan_duration_s) - float(t_off))
+        xb = float(px) + lx
+        yb = float(py) + ly
+        zb = float(pz) + lz
+        if dt_rem > 1e-6:
+            dx = xb - float(vx) * dt_rem
+            dy = yb - float(vy) * dt_rem
+            dyaw = -float(yaw_rate) * dt_rem
+            c = math.cos(dyaw)
+            s = math.sin(dyaw)
+            xb = dx * c - dy * s
+            yb = dx * s + dy * c
+        out.append((xb, yb, zb, int(cid)))
+    return out
+
+
+def render_lidar_camera_overlay(
+    image_bgra_or_path: bytes | memoryview | Path,
+    width: int,
+    height: int,
+    lidar_points_base: list[tuple[float, float, float, int]],
+    spec: CameraSpec,
+    out_path: Path,
+) -> dict[str, Any]:
+    """Draw projected 3D LiDAR points (base_link) onto a CARLA RGB frame for sync verification.
+
+    ``lidar_points_base`` items are ``(x, y, z, cone_id)`` where ``cone_id >= 0`` is a cone hit.
+    """
+    from PIL import Image, ImageDraw  # type: ignore[import-not-found]
+
+    if isinstance(image_bgra_or_path, Path):
+        im = Image.open(image_bgra_or_path).convert("RGB")
+    else:
+        im = Image.frombytes("RGBA", (int(width), int(height)), bytes(image_bgra_or_path), "raw", "BGRA").convert("RGB")
+    draw = ImageDraw.Draw(im)
+
+    cone_hits_in_fov = 0
+    ground_hits_in_fov = 0
+    cone_pixel_centroids: dict[int, list[tuple[float, float, float]]] = {}
+
+    for x, y, z, cid in lidar_points_base:
+        proj = project_base_link_point_to_camera(x, y, z, spec)
+        if proj is None:
+            continue
+        u, v, depth = proj
+        if 0.0 <= u < spec.width and 0.0 <= v < spec.height:
+            ui, vi = int(round(u)), int(round(v))
+            if cid >= 0:
+                cone_hits_in_fov += 1
+                cone_pixel_centroids.setdefault(cid, []).append((u, v, depth))
+                draw.ellipse((ui - 3, vi - 3, ui + 3, vi + 3), fill=(0, 255, 140), outline=(0, 40, 20))
+            else:
+                ground_hits_in_fov += 1
+                draw.point((ui, vi), fill=(255, 80, 200))
+
+    # Draw bright yellow crosshair at each cone cluster's 2D LiDAR centroid
+    for cid, pts in cone_pixel_centroids.items():
+        mu = int(round(sum(p[0] for p in pts) / len(pts)))
+        mv = int(round(sum(p[1] for p in pts) / len(pts)))
+        draw.line((mu - 8, mv, mu + 8, mv), fill=(255, 255, 0), width=2)
+        draw.line((mu, mv - 8, mu, mv + 8), fill=(255, 255, 0), width=2)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    im.save(out_path)
+    return {
+        "out_path": str(out_path),
+        "cone_hits_in_fov": cone_hits_in_fov,
+        "ground_hits_in_fov": ground_hits_in_fov,
+        "distinct_cones_in_fov": len(cone_pixel_centroids),
+    }
+
+
 def carla_bgra_to_rgb24(raw_data: bytes | memoryview, width: int, height: int) -> bytes:
     """Convert CARLA raw BGRA bytes (4 B/px) into tightly packed RGB24 bytes (3 B/px)."""
     from PIL import Image  # type: ignore[import-not-found]
@@ -221,6 +384,8 @@ class CarlaLockstepBridge:
         self._bp_lib = self.world.get_blueprint_library()
         self._ego: Any = None
         self._cones: list[Any] = []
+        self._cone_actors: dict[int, tuple[Any, CarlaPose]] = {}
+        self._knocked_cone_ids: set[int] = set()
         self._cameras: list[tuple[CameraSpec, Any, queue.Queue[Any]]] = []
 
     def setup_scene(self, track_raw: dict[str, Any]) -> dict[str, Any]:
@@ -229,7 +394,7 @@ class CarlaLockstepBridge:
         ego_pose = fsdw_to_carla_pose(
             float(sp["x"]),
             float(sp["y"]),
-            0.05,
+            0.0,
             yaw_rad=float(sp["yaw"]),
             origin_x=self.cfg.origin_x,
             origin_y=self.cfg.origin_y,
@@ -243,6 +408,8 @@ class CarlaLockstepBridge:
         self._ego.set_simulate_physics(False)
 
         spawned_cones = 0
+        self._cone_actors.clear()
+        self._knocked_cone_ids.clear()
         if self.cfg.spawn_cones:
             for c in track_raw.get("cones", []):
                 cp = fsdw_to_carla_pose(
@@ -262,6 +429,8 @@ class CarlaLockstepBridge:
                     except Exception:
                         pass
                     self._cones.append(actor)
+                    if "id" in c:
+                        self._cone_actors[int(c["id"])] = (actor, cp)
                     spawned_cones += 1
 
         for cam_spec in self.cfg.cameras:
@@ -285,6 +454,31 @@ class CarlaLockstepBridge:
             "cameras": [c.name for c, _, _ in self._cameras],
         }
 
+    def sync_knocked_cones(self, live_cones: Any) -> int:
+        """Tip over any cones marked knocked_over by ``_fsdw_core`` so LiDAR and CARLA always agree."""
+        newly_knocked = 0
+        for c in live_cones:
+            cid = int(c.id)
+            if bool(c.knocked_over) and cid not in self._knocked_cone_ids:
+                self._knocked_cone_ids.add(cid)
+                entry = self._cone_actors.get(cid)
+                if entry is not None:
+                    actor, orig_pose = entry
+                    tipped = CarlaPose(
+                        x=orig_pose.x,
+                        y=orig_pose.y,
+                        z=orig_pose.z + 0.12,
+                        roll_deg=0.0,
+                        pitch_deg=90.0,
+                        yaw_deg=orig_pose.yaw_deg,
+                    )
+                    try:
+                        actor.set_transform(_to_carla_transform(self._carla, tipped))
+                        newly_knocked += 1
+                    except Exception:
+                        pass
+        return newly_knocked
+
     def step_pose(
         self,
         x: float,
@@ -294,9 +488,10 @@ class CarlaLockstepBridge:
         pitch_rad: float,
         yaw_rad: float,
         *,
+        live_cones: Any = None,
         timeout_s: float = 30.0,
     ) -> dict[str, Any]:
-        """Update ego transform from ``_fsdw_core``, tick CARLA once, and fetch all camera frames."""
+        """Update ego & knocked-cone transforms from ``_fsdw_core``, tick CARLA, and fetch frames."""
         pose = fsdw_to_carla_pose(
             x,
             y,
@@ -310,6 +505,8 @@ class CarlaLockstepBridge:
             origin_yaw_deg=self.cfg.origin_yaw_deg,
         )
         self._ego.set_transform(_to_carla_transform(self._carla, pose))
+        if live_cones is not None:
+            self.sync_knocked_cones(live_cones)
         frame_id = self.world.tick()
         frames: dict[str, Any] = {}
         for spec, _actor, q in self._cameras:

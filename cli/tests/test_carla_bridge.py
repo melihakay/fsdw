@@ -6,9 +6,12 @@ import math
 
 from fsdw.carla_bridge import (
     CarlaBridgeConfig,
+    camera_spec_to_ros_extrinsics,
     default_stereo_rig,
+    deskew_lidar_points_to_scan_end,
     fsdw_to_carla_pose,
     pinhole_camera_info_dict,
+    project_base_link_point_to_camera,
 )
 
 
@@ -49,3 +52,45 @@ def test_default_stereo_rig_symmetry_and_camera_info() -> None:
     assert abs(info_l["k"][0] - 640.0) < 1e-5
     assert info_l["p"][3] == 0.0
     assert abs(info_r["p"][3] - (-640.0 * 0.24)) < 1e-4
+
+
+def test_lidar_to_stereo_camera_projection_and_disparity() -> None:
+    cams = default_stereo_rig(width=1280, height=720, baseline_m=0.24, fov_deg=90.0)
+    left, right = cams
+    ext_l = camera_spec_to_ros_extrinsics(left)
+    ext_r = camera_spec_to_ros_extrinsics(right)
+    # Left camera has +Y in ROS base_link; right camera has -Y; pitch nose-down is +8 deg in ROS
+    assert abs(ext_l["y"] - 0.12) < 1e-6
+    assert abs(ext_r["y"] - (-0.12)) < 1e-6
+    assert ext_l["pitch"] > 0.0
+
+    # A cone 10 m ahead on centerline (x=10.35, y=0, z=0.25) projects identically in v,
+    # with exact pinhole stereo disparity u_left - u_right = fx * B / depth
+    pl = project_base_link_point_to_camera(10.35, 0.0, 0.25, left)
+    pr = project_base_link_point_to_camera(10.35, 0.0, 0.25, right)
+    assert pl is not None and pr is not None
+    ul, vl, dl = pl
+    ur, vr, dr = pr
+    assert abs(vl - vr) < 1e-4
+    assert abs(dl - dr) < 1e-4
+    expected_disp = 640.0 * 0.24 / dl
+    assert abs((ul - ur) - expected_disp) < 1e-3
+
+
+def test_lidar_motion_deskew_compensates_rolling_shutter() -> None:
+    # Driving straight at 10 m/s over a 50 ms scan: a beam hit at t_offset=0.01 s
+    # (40 ms before scan end) must shift backward by 10.0 * 0.04 = 0.40 m in X
+    pts = [(5.0, -2.0, 0.0, 0.01, 42)]
+    deskewed = deskew_lidar_points_to_scan_end(
+        pts,
+        lidar_extrinsics_xyz=(1.65, 0.0, 0.35),
+        vx=10.0,
+        vy=0.0,
+        yaw_rate=0.0,
+        scan_duration_s=0.05,
+    )
+    xb, yb, zb, cid = deskewed[0]
+    assert cid == 42
+    assert abs(xb - (5.0 + 1.65 - 0.40)) < 1e-6
+    assert abs(yb - (-2.0)) < 1e-6
+    assert abs(zb - 0.35) < 1e-6
