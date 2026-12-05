@@ -567,6 +567,7 @@ class PlantActuatorCommand:
     as_state: int = AS_OFF
     ebs_state: int = EBS_ARMED
     watchdog_ok: bool = True
+    active_fault_mask: int = 0
     fault_summary: str = ""
     tx_frames: int = 0
     rx_frames: int = 0
@@ -712,6 +713,7 @@ class InProcessEcuPlantLink(EcuPlantLink):
             as_state=st.as_state,
             ebs_state=st.ebs_state,
             watchdog_ok=st.watchdog_ok,
+            active_fault_mask=st.active_fault_mask,
             fault_summary=st.fault_summary,
             tx_frames=st.tx_frames,
             rx_frames=st.rx_frames,

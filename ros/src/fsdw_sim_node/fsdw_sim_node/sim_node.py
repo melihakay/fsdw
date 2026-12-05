@@ -17,6 +17,7 @@ from fsdw_msgs.msg import (
     Cone,
     ConeArray,
     ControlCommand,
+    EcuState,
     GnssHeading,
     GnssStatus,
     LapResult,
@@ -118,6 +119,10 @@ class FsdwSimNode(Node):
         self.declare_parameter("carla_transport", "compressed")  # compressed | raw | both
         self.declare_parameter("carla_jpeg_quality", 85)
         self.declare_parameter("carla_stride", 1)
+        self.declare_parameter("ecu_spec", "")  # e.g. tcp://127.0.0.1:9700 or wheelie.ecu:make_ecu_plugin
+        self.declare_parameter("ecu_dbc", "")
+        self.declare_parameter("ecu_forward_ros_cmd", False)
+        self.declare_parameter("ecu_res_go_time_s", 0.0)
 
         track_path = Path(self.get_parameter("track").value)
         rules_path = Path(self.get_parameter("rules").value)
@@ -142,6 +147,14 @@ class FsdwSimNode(Node):
         self._carla_bridge: Any = None
         self._carla_cam_pubs: dict[str, dict[str, Any]] = {}
         self._carla_frames_published = 0
+        self._ecu_spec = str(self.get_parameter("ecu_spec").value).strip()
+        self._ecu_dbc_path = str(self.get_parameter("ecu_dbc").value).strip()
+        self._ecu_forward_ros_cmd = bool(self.get_parameter("ecu_forward_ros_cmd").value)
+        self._ecu_res_go_time_s = float(self.get_parameter("ecu_res_go_time_s").value)
+        self._ecu_link: Any = None
+        self._ecu_dbc: Any = None
+        self._last_ecu_act: Any = None
+        self._ecu_hb = 0
 
         self._track, self._track_raw = load_track(self._core, track_path)
         self._discipline = self._track_raw["discipline"]
@@ -256,6 +269,7 @@ class FsdwSimNode(Node):
         self._pub_race_events = self.create_publisher(RaceEvent, "/fsdw/race/events", qos_events)
         self._pub_race_laps = self.create_publisher(LapResult, "/fsdw/race/laps", qos_events)
         self._pub_sim_status = self.create_publisher(SimStatus, "/fsdw/sim/status", qos_state)
+        self._pub_ecu_state = self.create_publisher(EcuState, "/fsdw/ecu/state", qos_state)
 
         # Subscriptions
         self._pending_cmds: dict[tuple[int, int], ControlCommand] = {}
@@ -280,6 +294,16 @@ class FsdwSimNode(Node):
 
         if self._enable_carla:
             self._init_carla_bridge(qos_sensor)
+
+        if self._ecu_spec:
+            from fsdw.plugins import load_ecu_link
+
+            dbc_p = Path(self._ecu_dbc_path) if self._ecu_dbc_path else (self._repo / "spec/examples/can/fsg_reference.dbc")
+            self._ecu_link, self._ecu_dbc = load_ecu_link(self._ecu_spec, default_dbc_path=dbc_p)
+            self._ecu_link.reset()
+            self.get_logger().info(
+                f"ECU plant link connected: spec={self._ecu_spec} forward_ros_cmd={self._ecu_forward_ros_cmd}"
+            )
 
     def _init_carla_bridge(self, qos_sensor: QoSProfile) -> None:
         from fsdw.carla_bridge import (
@@ -779,6 +803,65 @@ class FsdwSimNode(Node):
             else:
                 rclpy.spin_once(self, timeout_sec=0.0)
 
+            if self._ecu_link is not None:
+                from fsdw.ecu import PlantState, encode_stack_command_frame
+
+                t_sim = float(self._orch.sim_time())
+                lgt = last_out.ground_truth
+                plant = PlantState(
+                    sim_time_s=t_sim,
+                    vx=float(lgt.vx),
+                    vy=float(lgt.vy),
+                    ax=float(last_out.imu.linear_acceleration.x),
+                    ay=float(last_out.imu.linear_acceleration.y),
+                    yaw_rate=float(lgt.yaw_rate),
+                    steering_angle=float(lgt.wheels.steering_angle),
+                    wheel_fl=float(lgt.wheels.fl_rad_s),
+                    wheel_fr=float(lgt.wheels.fr_rad_s),
+                    wheel_rl=float(lgt.wheels.rl_rad_s),
+                    wheel_rr=float(lgt.wheels.rr_rad_s),
+                    lap_counter=int(last_out.race.current_lap),
+                    res_go=(t_sim >= self._ecu_res_go_time_s),
+                )
+                fwd_frames = None
+                if self._ecu_forward_ros_cmd and stack_cmd is not None and self._ecu_dbc is not None:
+                    as_fin = bool(self._latest_as_status.finished) if self._latest_as_status is not None else False
+                    as_emg = bool(self._latest_as_status.emergency_request) if self._latest_as_status is not None else False
+                    fwd_frames = [
+                        encode_stack_command_frame(
+                            self._ecu_dbc,
+                            sim_time_s=t_sim,
+                            steering_angle_rad=float(stack_cmd.steering_angle),
+                            acceleration_m_s2=float(stack_cmd.acceleration),
+                            heartbeat=self._ecu_hb,
+                            as_ready=True,
+                            as_finished=as_fin,
+                            as_emergency=as_emg,
+                        )
+                    ]
+                    self._ecu_hb = (self._ecu_hb + 1) % 16
+
+                ecu_act = self._ecu_link.step(plant, stack_can_frames=fwd_frames)
+                self._last_ecu_act = ecu_act
+
+                # Publish canonical /fsdw/ecu/state mirror
+                em = EcuState()
+                em.header = Header(stamp=stamp, frame_id="base_link")
+                em.as_state = int(ecu_act.as_state)
+                em.ebs_state = int(ecu_act.ebs_state)
+                em.watchdog_ok = bool(ecu_act.watchdog_ok)
+                em.active_fault_mask = int(ecu_act.active_fault_mask)
+                em.fault_summary = str(ecu_act.fault_summary)
+                self._pub_ecu_state.publish(em)
+
+                # Apply strictly the ECU-gated actuator command to _fsdw_core
+                gated = self._core.ControlCommand()
+                gated.stamp = t_sim
+                gated.longitudinal_mode = self._core.LongitudinalMode.ACCELERATION
+                gated.steering_angle = float(ecu_act.steering_angle_rad)
+                gated.acceleration = float(ecu_act.acceleration_m_s2)
+                stack_cmd = gated
+
             last_out = self._orch.step(stack_cmd)
             stamp = _to_ros_time(last_out.sim_time)
             self._publish_step_sensors(last_out, stamp)
@@ -803,6 +886,19 @@ class FsdwSimNode(Node):
             "deadline_misses": int(self._orch.deadline_misses()),
             "steps": int(self._orch.step_count()),
             "carla_stereo_frames": int(self._carla_frames_published),
+            "ecu": (
+                {
+                    "spec": self._ecu_spec,
+                    "as_state": int(self._last_ecu_act.as_state),
+                    "ebs_state": int(self._last_ecu_act.ebs_state),
+                    "watchdog_ok": bool(self._last_ecu_act.watchdog_ok),
+                    "fault_summary": str(self._last_ecu_act.fault_summary),
+                    "rx_frames": int(self._last_ecu_act.rx_frames),
+                    "tx_frames": int(self._last_ecu_act.tx_frames),
+                }
+                if self._last_ecu_act is not None
+                else None
+            ),
             "seed": int(self._seed),
         }
         self.get_logger().info(f"Run finished: {json.dumps(result)}")
@@ -819,6 +915,8 @@ def main(args: list[str] | None = None) -> None:
     try:
         node.run_loop()
     finally:
+        if node._ecu_link is not None:
+            node._ecu_link.close()
         if node._carla_bridge is not None:
             node._carla_bridge.close()
         node.destroy_node()
