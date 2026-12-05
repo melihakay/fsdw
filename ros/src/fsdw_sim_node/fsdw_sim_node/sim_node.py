@@ -41,7 +41,7 @@ from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import Imu, NavSatFix, PointCloud2, PointField
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Imu, NavSatFix, PointCloud2, PointField
 from std_msgs.msg import Header
 from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
@@ -106,6 +106,18 @@ class FsdwSimNode(Node):
         self.declare_parameter("enable_lidar", True)
         self.declare_parameter("dynamics_backend", "")
         self.declare_parameter("summary_out", "")
+        self.declare_parameter("enable_carla", False)
+        self.declare_parameter("carla_host", "127.0.0.1")
+        self.declare_parameter("carla_port", 2000)
+        self.declare_parameter("carla_map", "EmptyMap")
+        self.declare_parameter("carla_weather", "ClearNoon")
+        self.declare_parameter("carla_width", 1280)
+        self.declare_parameter("carla_height", 720)
+        self.declare_parameter("carla_baseline_m", 0.24)
+        self.declare_parameter("carla_fov_deg", 90.0)
+        self.declare_parameter("carla_transport", "compressed")  # compressed | raw | both
+        self.declare_parameter("carla_jpeg_quality", 85)
+        self.declare_parameter("carla_stride", 1)
 
         track_path = Path(self.get_parameter("track").value)
         rules_path = Path(self.get_parameter("rules").value)
@@ -123,6 +135,13 @@ class FsdwSimNode(Node):
         self._enable_lidar = bool(self.get_parameter("enable_lidar").value)
         dynamics_override = str(self.get_parameter("dynamics_backend").value)
         self._summary_out = str(self.get_parameter("summary_out").value)
+        self._enable_carla = bool(self.get_parameter("enable_carla").value)
+        self._carla_transport = str(self.get_parameter("carla_transport").value).lower()
+        self._carla_jpeg_quality = int(self.get_parameter("carla_jpeg_quality").value)
+        self._carla_stride = max(1, int(self.get_parameter("carla_stride").value))
+        self._carla_bridge: Any = None
+        self._carla_cam_pubs: dict[str, dict[str, Any]] = {}
+        self._carla_frames_published = 0
 
         self._track, self._track_raw = load_track(self._core, track_path)
         self._discipline = self._track_raw["discipline"]
@@ -258,6 +277,103 @@ class FsdwSimNode(Node):
 
         self._publish_static_tf()
         self._publish_gt_centerline()
+
+        if self._enable_carla:
+            self._init_carla_bridge(qos_sensor)
+
+    def _init_carla_bridge(self, qos_sensor: QoSProfile) -> None:
+        from fsdw.carla_bridge import (
+            CarlaBridgeConfig,
+            CarlaLockstepBridge,
+            default_stereo_rig,
+            pinhole_camera_info_dict,
+        )
+
+        width = int(self.get_parameter("carla_width").value)
+        height = int(self.get_parameter("carla_height").value)
+        baseline = float(self.get_parameter("carla_baseline_m").value)
+        fov = float(self.get_parameter("carla_fov_deg").value)
+        cams = default_stereo_rig(width=width, height=height, baseline_m=baseline, fov_deg=fov)
+
+        cfg = CarlaBridgeConfig(
+            host=str(self.get_parameter("carla_host").value),
+            port=int(self.get_parameter("carla_port").value),
+            map_name=str(self.get_parameter("carla_map").value),
+            weather=str(self.get_parameter("carla_weather").value),
+            fixed_delta_seconds=float(self._oc.control_dt_s),
+            cameras=cams,
+        )
+        self._carla_bridge = CarlaLockstepBridge(cfg)
+        scene = self._carla_bridge.setup_scene(self._track_raw)
+        self.get_logger().info(
+            f"CARLA 1.0 lockstep stereo bridge ready: map={scene['map']} cones={scene['cones_spawned']} "
+            f"cams={scene['cameras']} {width}x{height} transport={self._carla_transport}"
+        )
+
+        for idx, spec in enumerate(cams):
+            base_topic = f"/fsdw/sensors/{spec.name}"
+            info_dict = pinhole_camera_info_dict(spec, baseline_offset_m=(baseline if idx == 1 else 0.0))
+            entry: dict[str, Any] = {
+                "spec": spec,
+                "info_dict": info_dict,
+                "pub_info": self.create_publisher(CameraInfo, f"{base_topic}/camera_info", qos_sensor),
+                "pub_comp": None,
+                "pub_raw": None,
+            }
+            if self._carla_transport in ("compressed", "both"):
+                entry["pub_comp"] = self.create_publisher(
+                    CompressedImage, f"{base_topic}/image_raw/compressed", qos_sensor
+                )
+            if self._carla_transport in ("raw", "both"):
+                entry["pub_raw"] = self.create_publisher(Image, f"{base_topic}/image_raw", qos_sensor)
+            self._carla_cam_pubs[spec.name] = entry
+
+    def _publish_carla_cameras(self, gt: Any, stamp: RosTime) -> None:
+        if self._carla_bridge is None:
+            return
+        if (int(self._orch.step_count()) % self._carla_stride) != 0:
+            return
+        from fsdw.carla_bridge import carla_bgra_to_jpeg, carla_bgra_to_rgb24
+
+        frames = self._carla_bridge.step_pose(
+            gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw
+        )
+        for cam_name, img in frames.items():
+            entry = self._carla_cam_pubs.get(cam_name)
+            if entry is None:
+                continue
+            hdr = Header(stamp=stamp, frame_id=cam_name)
+            idict = entry["info_dict"]
+            ci = CameraInfo()
+            ci.header = hdr
+            ci.width = idict["width"]
+            ci.height = idict["height"]
+            ci.distortion_model = idict["distortion_model"]
+            ci.d = idict["d"]
+            ci.k = idict["k"]
+            ci.r = idict["r"]
+            ci.p = idict["p"]
+            entry["pub_info"].publish(ci)
+
+            if entry["pub_comp"] is not None:
+                cm = CompressedImage()
+                cm.header = hdr
+                cm.format = "jpeg"
+                cm.data = carla_bgra_to_jpeg(img.raw_data, img.width, img.height, quality=self._carla_jpeg_quality)
+                entry["pub_comp"].publish(cm)
+
+            if entry["pub_raw"] is not None:
+                rm = Image()
+                rm.header = hdr
+                rm.width = int(img.width)
+                rm.height = int(img.height)
+                rm.encoding = "rgb8"
+                rm.is_bigendian = 0
+                rm.step = int(img.width) * 3
+                rm.data = carla_bgra_to_rgb24(img.raw_data, img.width, img.height)
+                entry["pub_raw"].publish(rm)
+
+        self._carla_frames_published += 1
         self._publish_mission(0.0)
 
     def _parse_clock_mode(self, s: str) -> Any:
@@ -504,6 +620,10 @@ class FsdwSimNode(Node):
             pc.data = raw_bytes
             self._pub_lidar.publish(pc)
 
+        # Optional CARLA 1.0 lockstep stereo RGB camera publishing
+        if self._carla_bridge is not None:
+            self._publish_carla_cameras(gt, stamp)
+
         # Ground truth odometry & cones
         gt_odom = Odometry()
         gt_odom.header = Header(stamp=stamp, frame_id="map")
@@ -682,6 +802,7 @@ class FsdwSimNode(Node):
             "stopped_cleanly": bool(summary_obj.stopped_cleanly),
             "deadline_misses": int(self._orch.deadline_misses()),
             "steps": int(self._orch.step_count()),
+            "carla_stereo_frames": int(self._carla_frames_published),
             "seed": int(self._seed),
         }
         self.get_logger().info(f"Run finished: {json.dumps(result)}")
@@ -698,6 +819,8 @@ def main(args: list[str] | None = None) -> None:
     try:
         node.run_loop()
     finally:
+        if node._carla_bridge is not None:
+            node._carla_bridge.close()
         node.destroy_node()
         rclpy.shutdown()
 

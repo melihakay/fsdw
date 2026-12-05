@@ -8,6 +8,7 @@ from fsdw.carla_bridge import (
     CarlaBridgeConfig,
     default_stereo_rig,
     fsdw_to_carla_pose,
+    pinhole_camera_info_dict,
 )
 
 
@@ -31,13 +32,20 @@ def test_fsdw_to_carla_with_origin_rotation() -> None:
     assert abs(p.yaw_deg - 90.0) < 1e-6
 
 
-def test_default_stereo_rig_symmetry_and_clearance() -> None:
+def test_default_stereo_rig_symmetry_and_camera_info() -> None:
     cams = default_stereo_rig(width=1280, height=720, baseline_m=0.24, fov_deg=90.0)
     assert len(cams) == 2
     left, right = cams
-    assert left.name == "cam_left" and right.name == "cam_right"
+    assert left.name == "camera_front_left" and right.name == "camera_front_right"
     assert left.width == 1280 and left.height == 720
     assert right.y - left.y == 0.24
     assert left.z >= 1.5  # unobstructed above roof/hood
     cfg = CarlaBridgeConfig()
     assert len(cfg.cameras) == 2
+
+    info_l = pinhole_camera_info_dict(left, baseline_offset_m=0.0)
+    info_r = pinhole_camera_info_dict(right, baseline_offset_m=0.24)
+    # At 90 deg horizontal FOV, fx == width / 2 == 640.0
+    assert abs(info_l["k"][0] - 640.0) < 1e-5
+    assert info_l["p"][3] == 0.0
+    assert abs(info_r["p"][3] - (-640.0 * 0.24)) < 1e-4

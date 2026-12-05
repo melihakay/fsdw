@@ -13,6 +13,7 @@ Architecture (ADR-0002 & ADR-0008):
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import queue
@@ -59,13 +60,54 @@ class CameraSpec:
 
 
 def default_stereo_rig(width: int = 1280, height: int = 720, baseline_m: float = 0.24, fov_deg: float = 90.0) -> list[CameraSpec]:
-    """Return an unobstructed roof/roll-hoop mounted stereo RGB camera pair (left + right)."""
+    """Return an unobstructed roof/roll-hoop mounted stereo RGB camera pair (spec/topics.md names)."""
     half_b = 0.5 * float(baseline_m)
     # In CARLA local vehicle coordinates, +Y is right and -Y is left; z=1.65 clears roof/hood cleanly
     return [
-        CameraSpec(name="cam_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.65, pitch_deg=-8.0),
-        CameraSpec(name="cam_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.65, pitch_deg=-8.0),
+        CameraSpec(name="camera_front_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.65, pitch_deg=-8.0),
+        CameraSpec(name="camera_front_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.65, pitch_deg=-8.0),
     ]
+
+
+def pinhole_camera_info_dict(spec: CameraSpec, baseline_offset_m: float = 0.0) -> dict[str, Any]:
+    """Compute standard ROS 2 CameraInfo matrices (K, D, R, P) for a pinhole CARLA RGB camera.
+
+    For the right stereo camera, pass ``baseline_offset_m = +baseline_m`` so ``P[0,3] = -fx * B``.
+    """
+    w = int(spec.width)
+    h = int(spec.height)
+    fx = w / (2.0 * math.tan(math.radians(float(spec.fov_deg)) * 0.5))
+    fy = fx
+    cx = w * 0.5
+    cy = h * 0.5
+    tx = -fx * float(baseline_offset_m)
+    return {
+        "width": w,
+        "height": h,
+        "distortion_model": "plumb_bob",
+        "d": [0.0, 0.0, 0.0, 0.0, 0.0],
+        "k": [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0],
+        "r": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        "p": [fx, 0.0, cx, tx, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0],
+    }
+
+
+def carla_bgra_to_rgb24(raw_data: bytes | memoryview, width: int, height: int) -> bytes:
+    """Convert CARLA raw BGRA bytes (4 B/px) into tightly packed RGB24 bytes (3 B/px)."""
+    from PIL import Image  # type: ignore[import-not-found]
+
+    im = Image.frombytes("RGBA", (int(width), int(height)), bytes(raw_data), "raw", "BGRA").convert("RGB")
+    return im.tobytes()
+
+
+def carla_bgra_to_jpeg(raw_data: bytes | memoryview, width: int, height: int, quality: int = 85) -> bytes:
+    """Encode CARLA raw BGRA bytes into JPEG bytes for low-bandwidth Gigabit LAN CIL streaming."""
+    from PIL import Image  # type: ignore[import-not-found]
+
+    im = Image.frombytes("RGBA", (int(width), int(height)), bytes(raw_data), "raw", "BGRA").convert("RGB")
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=int(quality), subsampling=0)
+    return buf.getvalue()
 
 
 @dataclass
