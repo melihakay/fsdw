@@ -228,7 +228,15 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .def_readwrite("max_steering_rate_rad_s", &VehicleParams::max_steering_rate_rad_s)
       .def_readwrite("max_accel_m_s2", &VehicleParams::max_accel_m_s2)
       .def_readwrite("max_decel_m_s2", &VehicleParams::max_decel_m_s2)
-      .def_readwrite("max_drive_torque_nm", &VehicleParams::max_drive_torque_nm);
+      .def_readwrite("max_drive_torque_nm", &VehicleParams::max_drive_torque_nm)
+      .def_readwrite("max_speed_m_s", &VehicleParams::max_speed_m_s)
+      .def_readwrite("drag_coeff_area", &VehicleParams::drag_coeff_area)
+      .def_readwrite("downforce_coeff_area", &VehicleParams::downforce_coeff_area)
+      .def_readwrite("rolling_resistance", &VehicleParams::rolling_resistance)
+      .def_readwrite("pacejka_b", &VehicleParams::pacejka_b)
+      .def_readwrite("pacejka_c", &VehicleParams::pacejka_c)
+      .def_readwrite("pacejka_d", &VehicleParams::pacejka_d)
+      .def_readwrite("pacejka_e", &VehicleParams::pacejka_e);
 
   py::class_<SensorNoiseConfig>(m, "SensorNoiseConfig")
       .def(py::init<>())

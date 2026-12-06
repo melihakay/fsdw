@@ -36,7 +36,20 @@ from fsdw.runner import (
 
 # Prefer MIT-licensed FSG-2026 Formula Student vehicle & props from FsdwAssets when installed.
 PREFERRED_FS_VEHICLE_BLUEPRINT = "static.prop.fsg_formula_car"
+PREFERRED_FS_CHASSIS_BLUEPRINT = "static.prop.fsg_formula_chassis"
+PREFERRED_FS_WHEEL_L_BLUEPRINT = "static.prop.fsg_formula_wheel_l"
+PREFERRED_FS_WHEEL_R_BLUEPRINT = "static.prop.fsg_formula_wheel_r"
 FALLBACK_VEHICLE_BLUEPRINT = "vehicle.mini.cooper"
+
+# Exact Formula Student wheel hub coordinates in FSDW right-handed body frame (+X fwd, +Y left, +Z up).
+# Note: UE5's OBJ importer flips Y (y_ue = -y_obj), so wheel_r (+Y outer face in OBJ) faces -Y (LEFT) in UE5,
+# and wheel_l (-Y outer face in OBJ) faces +Y (RIGHT) in UE5.
+FS_WHEEL_HUBS_BODY: tuple[tuple[str, tuple[float, float, float], str], ...] = (
+    ("fl", (1.55, 0.61, 0.203), PREFERRED_FS_WHEEL_R_BLUEPRINT),
+    ("fr", (1.55, -0.61, 0.203), PREFERRED_FS_WHEEL_L_BLUEPRINT),
+    ("rl", (0.0, 0.61, 0.203), PREFERRED_FS_WHEEL_R_BLUEPRINT),
+    ("rr", (0.0, -0.61, 0.203), PREFERRED_FS_WHEEL_L_BLUEPRINT),
+)
 
 PREFERRED_FSG_CONE_BLUEPRINTS: dict[str, str] = {
     "blue": "static.prop.fsg_cone_blue",
@@ -127,6 +140,185 @@ CUSTOM_WEATHER_PRESETS: dict[str, dict[str, float]] = {
         "scattering_intensity": 1.4,
     },
 }
+
+# Physically motivated road-surface tire grip & rolling resistance modifiers per weather condition.
+# Applied onto _fsdw_core VehicleParams (pacejka_d, pacejka_b, rolling_resistance) so wet/rainy runs
+# authentically reduce peak grip, soften cornering stiffness, and increase standing-water rolling drag.
+WEATHER_ROAD_CONDITIONS: dict[str, dict[str, Any]] = {
+    "ClearNoon": {
+        "surface_condition": "dry_warm",
+        "grip_scale": 1.00,
+        "stiffness_scale": 1.00,
+        "rolling_resistance_scale": 1.00,
+        "default_lidar_dropout": 0.0,
+        "default_lidar_rain": 0.0,
+    },
+    "LowSunGlare": {
+        "surface_condition": "dry_cooling",
+        "grip_scale": 0.96,
+        "stiffness_scale": 0.98,
+        "rolling_resistance_scale": 1.02,
+        "default_lidar_dropout": 0.0,
+        "default_lidar_rain": 0.0,
+    },
+    "OvercastFSG": {
+        "surface_condition": "dry_cool",
+        "grip_scale": 0.93,
+        "stiffness_scale": 0.96,
+        "rolling_resistance_scale": 1.02,
+        "default_lidar_dropout": 0.0,
+        "default_lidar_rain": 0.0,
+    },
+    "EveningCloudy": {
+        "surface_condition": "dry_twilight",
+        "grip_scale": 0.92,
+        "stiffness_scale": 0.95,
+        "rolling_resistance_scale": 1.02,
+        "default_lidar_dropout": 0.0,
+        "default_lidar_rain": 0.0,
+    },
+    "WetFSG": {
+        "surface_condition": "damp_puddles",
+        "grip_scale": 0.72,
+        "stiffness_scale": 0.86,
+        "rolling_resistance_scale": 1.22,
+        "default_lidar_dropout": 0.015,
+        "default_lidar_rain": 0.005,
+    },
+    "LightRainCloudy": {
+        "surface_condition": "wet_puddles",
+        "grip_scale": 0.68,
+        "stiffness_scale": 0.84,
+        "rolling_resistance_scale": 1.28,
+        "default_lidar_dropout": 0.02,
+        "default_lidar_rain": 0.008,
+    },
+    "RainFSG": {
+        "surface_condition": "standing_water",
+        "grip_scale": 0.48,
+        "stiffness_scale": 0.72,
+        "rolling_resistance_scale": 1.55,
+        "default_lidar_dropout": 0.06,
+        "default_lidar_rain": 0.025,
+    },
+}
+
+
+def resolve_weather_road_conditions(weather_name: str, *, grip_scale_override: float | None = None) -> dict[str, Any]:
+    """Return road surface friction & drag modifiers for a weather preset name."""
+    if weather_name in WEATHER_ROAD_CONDITIONS:
+        cond = dict(WEATHER_ROAD_CONDITIONS[weather_name])
+    else:
+        wl = weather_name.lower()
+        if "hardrain" in wl or "storm" in wl:
+            cond = dict(WEATHER_ROAD_CONDITIONS["RainFSG"])
+        elif "midrain" in wl or "rain" in wl:
+            cond = dict(WEATHER_ROAD_CONDITIONS["LightRainCloudy"])
+        elif "wet" in wl:
+            cond = dict(WEATHER_ROAD_CONDITIONS["WetFSG"])
+        elif "cloud" in wl or "sunset" in wl or "evening" in wl:
+            cond = dict(WEATHER_ROAD_CONDITIONS["EveningCloudy"])
+        else:
+            cond = dict(WEATHER_ROAD_CONDITIONS["ClearNoon"])
+    if grip_scale_override is not None:
+        cond["grip_scale"] = max(0.2, min(1.5, float(grip_scale_override)))
+    return cond
+
+
+def ackermann_wheel_angles(
+    steering_angle_rad: float,
+    wheelbase_m: float = 1.55,
+    track_width_m: float = 1.22,
+) -> tuple[float, float]:
+    """Compute exact Ackermann (front_left, front_right) wheel steer angles in radians (positive = left)."""
+    delta = float(steering_angle_rad)
+    if abs(delta) < 1e-6:
+        return (0.0, 0.0)
+    sign = 1.0 if delta > 0.0 else -1.0
+    ad = min(abs(delta), math.radians(40.0))
+    turn_r = wheelbase_m / math.tan(ad)
+    half_t = 0.5 * track_width_m
+    inner = math.atan2(wheelbase_m, max(0.25, turn_r - half_t))
+    outer = math.atan2(wheelbase_m, turn_r + half_t)
+    if sign > 0.0:  # left turn: FL is inner (tighter), FR is outer
+        return (inner, outer)
+    return (-outer, -inner)
+
+
+def _rot_xyz_to_mat(roll: float, pitch: float, yaw: float) -> tuple[tuple[float, float, float], ...]:
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return (
+        (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+        (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+        (-sp, cp * sr, cp * cr),
+    )
+
+
+def _mat_mul(
+    a: tuple[tuple[float, float, float], ...],
+    b: tuple[tuple[float, float, float], ...],
+) -> tuple[tuple[float, float, float], ...]:
+    return tuple(
+        tuple(a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] for j in range(3))
+        for i in range(3)
+    )
+
+
+def _mat_to_euler_zyx(r: tuple[tuple[float, float, float], ...]) -> tuple[float, float, float]:
+    """Extract singularity-safe intrinsic ZYX (roll, pitch, yaw) from a 3x3 rotation matrix."""
+    sp = max(-1.0, min(1.0, -r[2][0]))
+    pitch = math.asin(sp)
+    if abs(sp) < 0.999999:
+        roll = math.atan2(r[2][1], r[2][2])
+        yaw = math.atan2(r[1][0], r[0][0])
+    else:
+        roll = 0.0
+        yaw = math.atan2(-r[0][1], r[1][1])
+    return (roll, pitch, yaw)
+
+
+def compute_wheel_world_pose(
+    ego_x: float,
+    ego_y: float,
+    ego_z: float,
+    ego_roll: float,
+    ego_pitch: float,
+    ego_yaw: float,
+    hub_local_xyz: tuple[float, float, float],
+    steer_rad: float,
+    spin_rad: float,
+    *,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+    origin_z: float = 0.0,
+    origin_yaw_deg: float = 0.0,
+) -> CarlaPose:
+    """Compute exact 6-DOF CARLA world pose for an articulated spinning & steering wheel."""
+    r_ego = _rot_xyz_to_mat(ego_roll, ego_pitch, ego_yaw)
+    hx, hy, hz = hub_local_xyz
+    wx = ego_x + r_ego[0][0] * hx + r_ego[0][1] * hy + r_ego[0][2] * hz
+    wy = ego_y + r_ego[1][0] * hx + r_ego[1][1] * hy + r_ego[1][2] * hz
+    wz = ego_z + r_ego[2][0] * hx + r_ego[2][1] * hy + r_ego[2][2] * hz
+
+    # Spin around local wheel axle (+Y) first, then steer around vertical kingpin (+Z), then chassis pose
+    r_local = _mat_mul(_rot_xyz_to_mat(0.0, 0.0, steer_rad), _rot_xyz_to_mat(0.0, spin_rad, 0.0))
+    r_world = _mat_mul(r_ego, r_local)
+    rw, pw, yw = _mat_to_euler_zyx(r_world)
+    return fsdw_to_carla_pose(
+        wx,
+        wy,
+        wz,
+        roll_rad=rw,
+        pitch_rad=pw,
+        yaw_rad=yw,
+        origin_x=origin_x,
+        origin_y=origin_y,
+        origin_z=origin_z,
+        origin_yaw_deg=origin_yaw_deg,
+    )
+
 
 # CARLA 1.0 RGB camera optical & post-process presets (see assets/carla_postprocess/Fsdw*.json)
 CAMERA_OPTICS_PRESETS: dict[str, dict[str, Any]] = {
@@ -488,6 +680,7 @@ class CarlaBridgeConfig:
     spawn_clutter: bool = True
     spawn_timing_gantry: bool = False
     spawn_asphalt_pad: bool = True
+    articulated_wheels: bool = True
     reload_map: bool = False
     asphalt_pad_size_m: float = 400.0
     cameras: list[CameraSpec] = field(default_factory=lambda: default_stereo_rig(1280, 720))
@@ -674,6 +867,7 @@ class CarlaLockstepBridge:
 
         self._bp_lib = self.world.get_blueprint_library()
         self._ego: Any = None
+        self._wheel_actors: dict[str, tuple[Any, tuple[float, float, float]]] = {}
         self._cones: list[Any] = []
         self._clutter_actors: list[Any] = []
         self._cone_actors: dict[int, tuple[Any, CarlaPose]] = {}
@@ -862,10 +1056,48 @@ class CarlaLockstepBridge:
             origin_yaw_deg=self.cfg.origin_yaw_deg,
         )
         veh_bp = _select_vehicle_blueprint(self._bp_lib, self.cfg.vehicle_blueprint)
+        use_articulated = False
+        if self.cfg.articulated_wheels and veh_bp.id in (PREFERRED_FS_VEHICLE_BLUEPRINT, PREFERRED_FS_CHASSIS_BLUEPRINT):
+            try:
+                chassis_bp = self._bp_lib.find(PREFERRED_FS_CHASSIS_BLUEPRINT)
+                self._bp_lib.find(PREFERRED_FS_WHEEL_L_BLUEPRINT)
+                self._bp_lib.find(PREFERRED_FS_WHEEL_R_BLUEPRINT)
+                veh_bp = chassis_bp
+                use_articulated = True
+            except Exception:
+                use_articulated = False
+
         self._ego = self.world.try_spawn_actor(veh_bp, _to_carla_transform(self._carla, ego_pose))
         if self._ego is None:
             raise RuntimeError(f"Failed to spawn ego vehicle {veh_bp.id} at {ego_pose}")
         self._ego.set_simulate_physics(False)
+
+        self._wheel_actors.clear()
+        if use_articulated:
+            for wname, hub_xyz, wbp_id in FS_WHEEL_HUBS_BODY:
+                wbp = self._bp_lib.find(wbp_id)
+                wpose = compute_wheel_world_pose(
+                    float(sp["x"]),
+                    float(sp["y"]),
+                    0.0,
+                    0.0,
+                    0.0,
+                    float(sp["yaw"]),
+                    hub_xyz,
+                    0.0,
+                    0.0,
+                    origin_x=self.cfg.origin_x,
+                    origin_y=self.cfg.origin_y,
+                    origin_z=self.cfg.origin_z,
+                    origin_yaw_deg=self.cfg.origin_yaw_deg,
+                )
+                wact = self.world.try_spawn_actor(wbp, _to_carla_transform(self._carla, wpose))
+                if wact is not None:
+                    try:
+                        wact.set_simulate_physics(False)
+                    except Exception:
+                        pass
+                    self._wheel_actors[wname] = (wact, hub_xyz)
 
         spawned_cones = 0
         self._cone_actors.clear()
@@ -924,6 +1156,7 @@ class CarlaLockstepBridge:
             "clutter_spawned": clutter_spawned,
             "lines_painted": lines_painted,
             "vehicle": self._ego.type_id,
+            "articulated_wheels": len(self._wheel_actors) == 4,
             "cones_spawned": spawned_cones,
             "cameras": [c.name for c, _, _ in self._cameras],
         }
@@ -985,10 +1218,12 @@ class CarlaLockstepBridge:
         pitch_rad: float,
         yaw_rad: float,
         *,
+        steering_angle_rad: float = 0.0,
+        wheel_spins_rad: tuple[float, float, float, float] | None = None,
         live_cones: Any = None,
         timeout_s: float = 30.0,
     ) -> dict[str, Any]:
-        """Update ego & knocked-cone transforms from ``_fsdw_core``, tick CARLA, and fetch frames."""
+        """Update ego, articulated wheels & knocked-cone transforms from ``_fsdw_core``, tick CARLA, and fetch frames."""
         pose = fsdw_to_carla_pose(
             x,
             y,
@@ -1002,6 +1237,28 @@ class CarlaLockstepBridge:
             origin_yaw_deg=self.cfg.origin_yaw_deg,
         )
         self._ego.set_transform(_to_carla_transform(self._carla, pose))
+        if self._wheel_actors:
+            d_fl, d_fr = ackermann_wheel_angles(steering_angle_rad)
+            steers = {"fl": d_fl, "fr": d_fr, "rl": 0.0, "rr": 0.0}
+            spins_t = wheel_spins_rad if wheel_spins_rad is not None else (0.0, 0.0, 0.0, 0.0)
+            spins = {"fl": spins_t[0], "fr": spins_t[1], "rl": spins_t[2], "rr": spins_t[3]}
+            for wname, (wact, hub_xyz) in self._wheel_actors.items():
+                wpose = compute_wheel_world_pose(
+                    x,
+                    y,
+                    z,
+                    roll_rad,
+                    pitch_rad,
+                    yaw_rad,
+                    hub_xyz,
+                    steers[wname],
+                    spins[wname],
+                    origin_x=self.cfg.origin_x,
+                    origin_y=self.cfg.origin_y,
+                    origin_z=self.cfg.origin_z,
+                    origin_yaw_deg=self.cfg.origin_yaw_deg,
+                )
+                wact.set_transform(_to_carla_transform(self._carla, wpose))
         if live_cones is not None:
             self.sync_knocked_cones(live_cones)
         frame_id = self.world.tick()
@@ -1022,6 +1279,12 @@ class CarlaLockstepBridge:
             except Exception:
                 pass
         self._cameras.clear()
+        for wact, _hub in self._wheel_actors.values():
+            try:
+                wact.destroy()
+            except Exception:
+                pass
+        self._wheel_actors.clear()
         for actor in self._cones:
             try:
                 actor.destroy()
@@ -1069,13 +1332,15 @@ def run_carla_lockstep_demo(
     seed: int = 7,
     record_mcap: bool = False,
     jpeg_quality: int = 80,
-    lidar_dropout: float = 0.0,
-    lidar_rain: float = 0.0,
+    lidar_dropout: float | None = None,
+    lidar_rain: float | None = None,
     spawn_timing_gantry: bool = False,
     rollhoop_rig: bool = True,
     optics: str = "realistic_fs",
     target_speed: float = 11.0,
     max_lat_accel: float = 6.5,
+    weather_affects_road: bool = True,
+    grip_scale_override: float | None = None,
 ) -> dict[str, Any]:
     """Run ``_fsdw_core`` in lockstep with CARLA 1.0 dual stereo cameras, optionally recording MCAP + JPEGs."""
     import base64
@@ -1092,6 +1357,21 @@ def run_carla_lockstep_demo(
     rules, rules_raw = load_rules(core, rules_path, track_raw["discipline"])
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
 
+    road_cond = resolve_weather_road_conditions(weather, grip_scale_override=grip_scale_override)
+    base_mu = float(vp.pacejka_d)
+    base_b = float(vp.pacejka_b)
+    base_rr = float(vp.rolling_resistance)
+    if weather_affects_road:
+        vp.pacejka_d = base_mu * float(road_cond["grip_scale"])
+        vp.pacejka_b = base_b * float(road_cond["stiffness_scale"])
+        vp.rolling_resistance = base_rr * float(road_cond["rolling_resistance_scale"])
+    effective_lidar_dropout = float(
+        road_cond["default_lidar_dropout"] if lidar_dropout is None else lidar_dropout
+    )
+    effective_lidar_rain = float(
+        road_cond["default_lidar_rain"] if lidar_rain is None else lidar_rain
+    )
+
     af = core.AutoFollowConfig()
     af.target_speed_m_s = float(target_speed)
     af.max_lateral_accel_m_s2 = float(max_lat_accel)
@@ -1105,8 +1385,8 @@ def run_carla_lockstep_demo(
     oc.clock_mode = core.ClockMode.STEP_SYNCED
     oc.drive_mode = core.DriveMode.AUTO_FOLLOW
     oc.lidar.enabled = bool(record_mcap)
-    oc.lidar.dropout_prob = float(lidar_dropout)
-    oc.lidar.rain_clutter_prob = float(lidar_rain)
+    oc.lidar.dropout_prob = effective_lidar_dropout
+    oc.lidar.rain_clutter_prob = effective_lidar_rain
     oc.seed = int(seed)
     oc.start_immediately = True
     oc.steering_delay_ms = float(profile_raw["actuation"]["steering_delay_ms"])
@@ -1164,11 +1444,29 @@ def run_carla_lockstep_demo(
         # Warm-up ticks (shader compilation & initial vehicle motion)
         last_frames: dict[str, Any] = {}
         st: Any = None
+        wheel_spins = [0.0, 0.0, 0.0, 0.0]
+        dt_ctrl = float(oc.control_dt_s)
+
+        def _advance_wheels(gt_state: Any) -> tuple[float, tuple[float, float, float, float]]:
+            wheel_spins[0] = (wheel_spins[0] + float(gt_state.wheels.fl_rad_s) * dt_ctrl) % (2.0 * math.pi)
+            wheel_spins[1] = (wheel_spins[1] + float(gt_state.wheels.fr_rad_s) * dt_ctrl) % (2.0 * math.pi)
+            wheel_spins[2] = (wheel_spins[2] + float(gt_state.wheels.rl_rad_s) * dt_ctrl) % (2.0 * math.pi)
+            wheel_spins[3] = (wheel_spins[3] + float(gt_state.wheels.rr_rad_s) * dt_ctrl) % (2.0 * math.pi)
+            return float(gt_state.wheels.steering_angle), (
+                wheel_spins[0],
+                wheel_spins[1],
+                wheel_spins[2],
+                wheel_spins[3],
+            )
+
         for _ in range(max(1, warmup_ticks)):
             st = orch.step()
             gt = st.ground_truth
+            steer_rad, spins_rad = _advance_wheels(gt)
             last_frames = bridge.step_pose(
                 gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                steering_angle_rad=steer_rad,
+                wheel_spins_rad=spins_rad,
                 live_cones=orch.live_cones(),
             )
 
@@ -1203,8 +1501,11 @@ def run_carla_lockstep_demo(
                 for seq in range(max(1, measured_ticks)):
                     st = orch.step()
                     gt = st.ground_truth
+                    steer_rad, spins_rad = _advance_wheels(gt)
                     last_frames = bridge.step_pose(
                         gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                        steering_angle_rad=steer_rad,
+                        wheel_spins_rad=spins_rad,
                         live_cones=orch.live_cones(),
                     )
                     t_ns = int(round(st.sim_time * 1e9))
@@ -1316,8 +1617,11 @@ def run_carla_lockstep_demo(
             for _ in range(max(1, measured_ticks)):
                 st = orch.step()
                 gt = st.ground_truth
+                steer_rad, spins_rad = _advance_wheels(gt)
                 last_frames = bridge.step_pose(
                     gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                    steering_angle_rad=steer_rad,
+                    wheel_spins_rad=spins_rad,
                     live_cones=orch.live_cones(),
                 )
         dt_s = time.perf_counter() - t0
@@ -1415,6 +1719,16 @@ def run_carla_lockstep_demo(
             "scene": scene,
             "track": track_raw["name"],
             "weather": weather,
+            "road_conditions": {
+                "weather_affects_road": bool(weather_affects_road),
+                "surface_condition": road_cond["surface_condition"],
+                "grip_scale": round(float(road_cond["grip_scale"] if weather_affects_road else 1.0), 3),
+                "effective_pacejka_d": round(float(vp.pacejka_d), 3),
+                "effective_pacejka_b": round(float(vp.pacejka_b), 3),
+                "effective_rolling_resistance": round(float(vp.rolling_resistance), 4),
+                "lidar_dropout": effective_lidar_dropout,
+                "lidar_rain": effective_lidar_rain,
+            },
             "dynamics": dynamics_backend,
             "resolution": f"{width}x{height}",
             "num_cameras": len(cfg.cameras),
@@ -1458,8 +1772,10 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--origin-yaw", type=float, default=0.0)
     p_run.add_argument("--record-mcap", action="store_true", help="Record run.mcap with synced stereo JPEGs + LiDAR")
     p_run.add_argument("--jpeg-quality", type=int, default=80)
-    p_run.add_argument("--lidar-dropout", type=float, default=0.0)
-    p_run.add_argument("--lidar-rain", type=float, default=0.0)
+    p_run.add_argument("--lidar-dropout", type=float, default=None, help="Override LiDAR dropout prob (default: auto from weather)")
+    p_run.add_argument("--lidar-rain", type=float, default=None, help="Override LiDAR rain clutter prob (default: auto from weather)")
+    p_run.add_argument("--no-weather-physics", action="store_true", help="Disable weather-to-road friction & rolling-resistance scaling")
+    p_run.add_argument("--grip-scale", type=float, default=None, help="Override tire grip multiplier (e.g. 0.55 for wet slicks)")
     p_run.add_argument("--spawn-gantry", action="store_true")
     p_run.add_argument("--optics", default="realistic_fs", help="Camera optics preset: clean/realistic_fs/sun_glare/rain_storm/cinematic/gopro/dashcam")
     p_run.add_argument("--target-speed", type=float, default=11.0)
@@ -1493,6 +1809,8 @@ def _cmd_carla_run(args: argparse.Namespace) -> int:
         spawn_timing_gantry=args.spawn_gantry,
         optics=args.optics,
         target_speed=args.target_speed,
+        weather_affects_road=not bool(args.no_weather_physics),
+        grip_scale_override=args.grip_scale,
     )
     print(json.dumps(res, indent=2))
     return 0

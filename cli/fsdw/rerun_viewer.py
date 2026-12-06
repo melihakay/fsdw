@@ -227,6 +227,16 @@ class RerunRunLogger:
         self.run_id = run_id
         self._traj_pts: list[list[float]] = []
         self._gt_cones: list[dict[str, Any]] = []
+        self._cur_sim_time: float = 0.0
+        self._last_wheel_t: float | None = None
+        self._wheel_steer_rad: float = 0.0
+        self._wheel_spin_rad: dict[str, float] = {"fl": 0.0, "fr": 0.0, "rl": 0.0, "rr": 0.0}
+        self._wheel_hubs: dict[str, list[float]] = {
+            "fl": [1.55, 0.61, 0.203],
+            "fr": [1.55, -0.61, 0.203],
+            "rl": [0.0, 0.61, 0.203],
+            "rr": [0.0, -0.61, 0.203],
+        }
 
         self._rec = rr.RecordingStream(application_id="fs_workbench", recording_id=run_id)
         blueprint = default_fsdw_blueprint(camera_names=camera_names)
@@ -284,21 +294,39 @@ class RerunRunLogger:
             ),
             static=True,
         )
-        self._rec.log(
-            "world/vehicle/wheels",
-            rr.Boxes3D(
-                centers=[
-                    [1.55, 0.61, 0.203],
-                    [1.55, -0.61, 0.203],
-                    [0.0, 0.61, 0.203],
-                    [0.0, -0.61, 0.203],
-                ],
-                half_sizes=[[0.203, 0.105, 0.203]] * 4,
-                colors=[[24, 24, 28]] * 4,
-                fill_mode="solid",
-            ),
-            static=True,
-        )
+        # 4 articulated wheels (dark slick tire + alloy spoke stripe + orange centerlock hub)
+        for wname, hub in self._wheel_hubs.items():
+            side = 1.0 if hub[1] > 0.0 else -1.0
+            self._rec.log(
+                f"world/vehicle/wheels/{wname}",
+                rr.Boxes3D(
+                    centers=[
+                        [0.0, 0.0, 0.0],               # slick tire
+                        [0.0, side * 0.106, 0.0],      # orange centerlock nut
+                        [0.0, side * 0.102, 0.115],    # white sidewall rotation marker (top)
+                        [0.0, side * 0.102, -0.115],   # white sidewall rotation marker (bottom)
+                    ],
+                    half_sizes=[
+                        [0.203, 0.102, 0.203],
+                        [0.045, 0.012, 0.045],
+                        [0.025, 0.008, 0.065],
+                        [0.025, 0.008, 0.065],
+                    ],
+                    colors=[
+                        [24, 24, 28],
+                        [249, 115, 22],
+                        [236, 240, 246],
+                        [236, 240, 246],
+                    ],
+                    fill_mode="solid",
+                ),
+                static=True,
+            )
+            self._rec.log(
+                f"world/vehicle/wheels/{wname}",
+                rr.Transform3D(translation=hub),
+                static=True,
+            )
 
     def log_static_track(self, track_raw: dict[str, Any]) -> None:
         rr = self._rr
@@ -376,7 +404,28 @@ class RerunRunLogger:
             )
 
     def set_time(self, sim_time_s: float) -> None:
-        self._rec.set_time("sim_time", duration=float(sim_time_s))
+        self._cur_sim_time = float(sim_time_s)
+        self._rec.set_time("sim_time", duration=self._cur_sim_time)
+
+    def _log_wheel_transforms(self) -> None:
+        rr = self._rr
+        delta = self._wheel_steer_rad
+        if abs(delta) < 1e-6:
+            d_fl, d_fr = 0.0, 0.0
+        else:
+            wb, tw = 1.55, 1.22
+            turn_r = wb / math.tan(min(abs(delta), math.radians(40.0)))
+            inner = math.atan2(wb, max(0.25, turn_r - 0.5 * tw))
+            outer = math.atan2(wb, turn_r + 0.5 * tw)
+            d_fl, d_fr = (inner, outer) if delta > 0.0 else (-outer, -inner)
+        steers = {"fl": d_fl, "fr": d_fr, "rl": 0.0, "rr": 0.0}
+        for wname, hub in self._wheel_hubs.items():
+            # Intrinsic ZYX: spin around local wheel axle (+Y) first, then steer around vertical kingpin (+Z)
+            q = _euler_to_quat_xyzw(0.0, self._wheel_spin_rad[wname], steers[wname])
+            self._rec.log(
+                f"world/vehicle/wheels/{wname}",
+                rr.Transform3D(translation=hub, quaternion=rr.Quaternion(xyzw=q)),
+            )
 
     def log_odometry(self, p: dict[str, Any]) -> None:
         rr = self._rr
@@ -404,14 +453,21 @@ class RerunRunLogger:
 
     def log_control(self, p: dict[str, Any]) -> None:
         rr = self._rr
-        self._rec.log("telemetry/lateral/steering_rad", rr.Scalars(float(p.get("steering_angle", 0.0))))
+        self._wheel_steer_rad = float(p.get("steering_angle", 0.0))
+        self._rec.log("telemetry/lateral/steering_rad", rr.Scalars(self._wheel_steer_rad))
         self._rec.log("telemetry/motion/accel_cmd_mps2", rr.Scalars(float(p.get("acceleration", 0.0))))
+        self._log_wheel_transforms()
 
     def log_wheels(self, p: dict[str, Any]) -> None:
         rr = self._rr
+        dt = 0.0 if self._last_wheel_t is None else max(0.0, min(0.5, self._cur_sim_time - self._last_wheel_t))
+        self._last_wheel_t = self._cur_sim_time
         for k in ("fl", "fr", "rl", "rr"):
             if k in p:
-                self._rec.log(f"telemetry/wheels/{k}", rr.Scalars(float(p[k])))
+                w = float(p[k])
+                self._wheel_spin_rad[k] = (self._wheel_spin_rad[k] + w * dt) % (2.0 * math.pi)
+                self._rec.log(f"telemetry/wheels/{k}", rr.Scalars(w))
+        self._log_wheel_transforms()
 
     def log_imu(self, p: dict[str, Any]) -> None:
         rr = self._rr

@@ -369,6 +369,7 @@ class _PbrMeshBuilder:
         width_y: float = 0.205,
         side_sign: float = 1.0,
         spoke_count: int = 10,
+        include_caliper: bool = True,
     ) -> None:
         """Rounded-shoulder Formula Student slick tire + 10-spoke alloy wheel + rotor + orange caliper."""
         hw = 0.5 * width_y
@@ -423,11 +424,12 @@ class _PbrMeshBuilder:
             p_out = (cx + (r_rim * 0.94) * math.cos(ang), cy + side_sign * (hw * 0.70), cz + (r_rim * 0.94) * math.sin(ang))
             self.add_tube(p_in, p_out, 0.011, 0.008, TILE_ALLOY, segments=6)
 
-        # Metallic brake rotor + racing orange brake caliper inside wheel
+        # Metallic brake rotor + optional racing orange brake caliper inside wheel
         y_rotor = cy - side_sign * (hw * 0.12)
         self.add_tube((cx, y_rotor - 0.010, cz), (cx, y_rotor + 0.010, cz), r_rim * 0.78, r_rim * 0.78, TILE_ROTOR, segments=20)
-        cal_x = cx - 0.055
-        self.add_box(cal_x - 0.035, cal_x + 0.035, y_rotor - 0.026, y_rotor + 0.026, cz - 0.048, cz + 0.048, TILE_ORANGE)
+        if include_caliper:
+            cal_x = cx - 0.055
+            self.add_box(cal_x - 0.035, cal_x + 0.035, y_rotor - 0.026, y_rotor + 0.026, cz - 0.048, cz + 0.048, TILE_ORANGE)
 
 
 def _write_pbr_textures(out_dir: Path) -> list[Path]:
@@ -593,11 +595,27 @@ def _superellipse_ring(
     return pts
 
 
-def generate_formula_car(out_dir: Path) -> list[Path]:
-    """Build the high-detail purple/orange/carbon Formula Student Driverless car."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    b = _PbrMeshBuilder()
+def _write_obj_mesh(b: _PbrMeshBuilder, obj_path: Path, obj_name: str, comment: str) -> Path:
+    lines = [
+        f"# {comment}",
+        "mtllib fsg_formula_car.mtl",
+        f"o {obj_name}",
+    ]
+    for x, y, z in b.verts:
+        lines.append(f"v {x:.5f} {y:.5f} {z:.5f}")
+    for u, v in b.uvs:
+        lines.append(f"vt {u:.5f} {v:.5f}")
+    for nx, ny, nz in b.normals:
+        lines.append(f"vn {nx:.5f} {ny:.5f} {nz:.5f}")
+    lines.append("usemtl mat_fsg_formula_car")
+    for f in b.faces:
+        lines.append("f " + " ".join(f"{vi}/{ti}/{ni}" for vi, ti, ni in f))
+    obj_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return obj_path
 
+
+def _add_formula_chassis_and_suspension(b: _PbrMeshBuilder, *, include_wheels: bool) -> None:
+    """Populate a mesh builder with the sculpted FS chassis, aero, roll hoop, suspension, and optional wheels."""
     # ── 1. Sculpted Lofted Monocoque & Aerodynamic Nosecone (x = -0.34 -> +2.26) ──
     # Stations: (x, y_half, z_bot, z_top, exp_top, exp_bot)
     body_stations = [
@@ -715,7 +733,8 @@ def generate_formula_car(out_dir: Path) -> list[Path]:
     for ax_x in (0.0, 1.55):
         for s in (-1.0, 1.0):
             wy = s * 0.61
-            b.add_slick_wheel(ax_x, wy, 0.203, r_outer=0.203, r_rim=0.125, width_y=0.205, side_sign=s, spoke_count=10)
+            if include_wheels:
+                b.add_slick_wheel(ax_x, wy, 0.203, r_outer=0.203, r_rim=0.125, width_y=0.205, side_sign=s, spoke_count=10)
             # Double A-arm wishbones + diagonal pushrod
             y_in = s * (0.20 if ax_x > 1.0 else 0.22)
             y_hub = s * 0.51
@@ -727,23 +746,11 @@ def generate_formula_car(out_dir: Path) -> list[Path]:
             z_top_push = 0.33 if ax_x > 1.0 else 0.40
             b.add_tube((ax_x, y_hub, 0.16), (ax_x - 0.04, y_in * 0.90, z_top_push), 0.009, 0.009, TILE_ORANGE, segments=8)
 
-    written = _write_pbr_textures(out_dir)
 
-    lines = [
-        "# MIT-licensed High-Detail Formula Student Driverless Car (Purple & Orange + Carbon PBR)",
-        "# Units: meters, Z-up, rear axle ground center at (0, 0, 0)",
-        "mtllib fsg_formula_car.mtl",
-        "o fsg_formula_car",
-    ]
-    for x, y, z in b.verts:
-        lines.append(f"v {x:.5f} {y:.5f} {z:.5f}")
-    for u, v in b.uvs:
-        lines.append(f"vt {u:.5f} {v:.5f}")
-    for nx, ny, nz in b.normals:
-        lines.append(f"vn {nx:.5f} {ny:.5f} {nz:.5f}")
-    lines.append("usemtl mat_fsg_formula_car")
-    for f in b.faces:
-        lines.append("f " + " ".join(f"{vi}/{ti}/{ni}" for vi, ti, ni in f))
+def generate_formula_car(out_dir: Path) -> list[Path]:
+    """Build the high-detail purple/orange/carbon Formula Student Driverless car + articulated chassis/wheel meshes."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = _write_pbr_textures(out_dir)
 
     mtl = "\n".join(
         [
@@ -757,11 +764,57 @@ def generate_formula_car(out_dir: Path) -> list[Path]:
             "",
         ]
     )
-    obj_p = out_dir / "fsg_formula_car.obj"
     mtl_p = out_dir / "fsg_formula_car.mtl"
-    obj_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     mtl_p.write_text(mtl, encoding="utf-8")
-    written.extend([obj_p, mtl_p])
+    written.append(mtl_p)
+
+    # 1. Full static Formula Student car (for static displays & backward compatibility)
+    b_full = _PbrMeshBuilder()
+    _add_formula_chassis_and_suspension(b_full, include_wheels=True)
+    written.append(
+        _write_obj_mesh(
+            b_full,
+            out_dir / "fsg_formula_car.obj",
+            "fsg_formula_car",
+            "MIT-licensed High-Detail Formula Student Driverless Car (Purple & Orange + Carbon PBR); units: m, Z-up",
+        )
+    )
+
+    # 2. Chassis-only mesh (no wheels) for articulated steering & spinning wheels in CARLA 1.0
+    b_chassis = _PbrMeshBuilder()
+    _add_formula_chassis_and_suspension(b_chassis, include_wheels=False)
+    written.append(
+        _write_obj_mesh(
+            b_chassis,
+            out_dir / "fsg_formula_chassis.obj",
+            "fsg_formula_chassis",
+            "MIT-licensed Formula Student Chassis (without wheels, for articulated wheel steering & spin); units: m",
+        )
+    )
+
+    # 3. Left (-Y in UE5/CARLA) & Right (+Y in UE5/CARLA) articulated Hoosier slick wheels centered at hub (0,0,0)
+    for fname, side_sign in (("fsg_formula_wheel_l.obj", -1.0), ("fsg_formula_wheel_r.obj", 1.0)):
+        b_wheel = _PbrMeshBuilder()
+        b_wheel.add_slick_wheel(
+            0.0,
+            0.0,
+            0.0,
+            r_outer=0.203,
+            r_rim=0.125,
+            width_y=0.205,
+            side_sign=side_sign,
+            spoke_count=10,
+            include_caliper=False,
+        )
+        written.append(
+            _write_obj_mesh(
+                b_wheel,
+                out_dir / fname,
+                fname[:-4],
+                f"MIT-licensed Formula Student Slick Wheel ({fname[:-4]}, hub origin (0,0,0)); units: m",
+            )
+        )
+
     return written
 
 

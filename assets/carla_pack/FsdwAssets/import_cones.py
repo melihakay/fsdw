@@ -21,6 +21,9 @@ CONES = [
     "fsg_cone_orange_small",
     "fsg_cone_orange_large",
     "fsg_formula_car",
+    "fsg_formula_chassis",
+    "fsg_formula_wheel_l",
+    "fsg_formula_wheel_r",
     "fsg_tire_barrier",
     "fsg_timing_gantry",
     "fsg_pit_tent",
@@ -137,7 +140,7 @@ try:
         if mesh is None:
             result["errors"].append(f"{name}: no StaticMesh among {paths}")
             continue
-        if name == "fsg_formula_car" and formula_car_pbr_mat is not None:
+        if name in ("fsg_formula_car", "fsg_formula_chassis", "fsg_formula_wheel_l", "fsg_formula_wheel_r") and formula_car_pbr_mat is not None:
             mesh.set_material(0, formula_car_pbr_mat)
         mat_override_path = WEATHER_MATERIAL_OVERRIDES.get(name)
         if mat_override_path:

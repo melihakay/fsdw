@@ -516,3 +516,98 @@ def test_manual_drive_script_and_ebs_braking(tmp_path) -> None:
     assert res["ebs_start_speed_m_s"] is not None and res["ebs_start_speed_m_s"] > 11.0
     assert res["ebs_stop_distance_m"] is not None and 2.0 < res["ebs_stop_distance_m"] < 12.0
     assert (tmp_path / "ebs-test" / "run.mcap").exists()
+
+
+def test_weather_road_conditions_and_articulated_wheel_kinematics() -> None:
+    import pytest
+
+    from fsdw.carla_bridge import (
+        _mat_mul,
+        _rot_xyz_to_mat,
+        ackermann_wheel_angles,
+        compute_wheel_world_pose,
+        resolve_weather_road_conditions,
+    )
+
+    dry = resolve_weather_road_conditions("ClearNoon")
+    eve = resolve_weather_road_conditions("EveningCloudy")
+    light = resolve_weather_road_conditions("LightRainCloudy")
+    heavy = resolve_weather_road_conditions("RainFSG")
+    assert dry["grip_scale"] > eve["grip_scale"] > light["grip_scale"] > heavy["grip_scale"]
+    assert dry["rolling_resistance_scale"] <= eve["rolling_resistance_scale"] < light["rolling_resistance_scale"] < heavy["rolling_resistance_scale"]
+
+    # Ackermann geometry: inner wheel turns tighter than outer wheel
+    fl_l, fr_l = ackermann_wheel_angles(math.radians(20.0))
+    assert fl_l > fr_l > 0.0
+    fl_r, fr_r = ackermann_wheel_angles(math.radians(-20.0))
+    assert fr_r < fl_r < 0.0 and abs(fl_r + fr_l) < 1e-9 and abs(fr_r + fl_l) < 1e-9
+
+    # 3D wheel pose: exact rotation matrix match across full 360 deg spin (including exact +/-90 deg gimbal poles)
+    for spin_deg in (0.0, 45.0, 90.0, 135.0, 180.0, 270.0, 315.0):
+        for steer_deg in (-24.0, 0.0, 24.0):
+            ego_r, ego_p, ego_y = 0.04, -0.02, 0.7
+            pose = compute_wheel_world_pose(
+                10.0, 2.0, 0.0, ego_r, ego_p, ego_y,
+                (1.55, 0.61, 0.203),
+                math.radians(steer_deg),
+                math.radians(spin_deg),
+            )
+            r_expected = _mat_mul(
+                _rot_xyz_to_mat(ego_r, ego_p, ego_y),
+                _mat_mul(_rot_xyz_to_mat(0.0, 0.0, math.radians(steer_deg)), _rot_xyz_to_mat(0.0, math.radians(spin_deg), 0.0)),
+            )
+            # Convert CARLA pose back to FSDW ENU Euler angles
+            r_actual = _rot_xyz_to_mat(
+                math.radians(pose.roll_deg),
+                -math.radians(pose.pitch_deg),
+                -math.radians(pose.yaw_deg),
+            )
+            max_err = max(abs(r_expected[i][j] - r_actual[i][j]) for i in range(3) for j in range(3))
+            assert max_err < 1e-9, f"Wheel matrix error {max_err} at spin={spin_deg}, steer={steer_deg}"
+
+    # Live _fsdw_core OCD physics: heavy rain grip_scale=0.48 produces strictly longer braking distance than dry
+    try:
+        from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_track, load_vehicle_profile
+
+        core = _import_core()
+    except Exception:
+        pytest.skip("_fsdw_core not compiled in this environment")
+
+    def _accel_and_brake(weather_name: str) -> tuple[float, float]:
+        cond = resolve_weather_road_conditions(weather_name)
+        track, track_raw = load_track(core, REPO_ROOT / "spec/examples/track_acceleration.yaml")
+        rules, _ = load_rules(core, REPO_ROOT / "spec/examples/rules_fsg_2026.yaml", track_raw["discipline"])
+        vp, sc, _ = load_vehicle_profile(core, REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+        vp.pacejka_d *= float(cond["grip_scale"])
+        vp.pacejka_b *= float(cond["stiffness_scale"])
+        vp.rolling_resistance *= float(cond["rolling_resistance_scale"])
+        af = core.AutoFollowConfig()
+        oc = core.OrchestratorConfig()
+        oc.dynamics_backend = "open-car-dynamics"
+        oc.drive_mode = core.DriveMode.MANUAL
+        oc.start_immediately = True
+        orch = core.Orchestrator(track, rules, vp, sc, af, oc)
+        orch.reset(7)
+        # Accelerate until exact same target speed (10.0 m/s), then slam full brakes
+        cmd = core.ControlCommand()
+        cmd.acceleration = 6.0
+        for _ in range(150):
+            cmd.stamp = orch.sim_time()
+            st = orch.step(cmd)
+            if st.ground_truth.vx >= 10.0:
+                break
+        t_reach = float(orch.sim_time())
+        assert st.ground_truth.vx >= 9.9, f"{weather_name} failed to reach 10 m/s (got {st.ground_truth.vx:.2f})"
+        x_start = st.ground_truth.pose.x
+        cmd.acceleration = -14.0
+        for _ in range(120):
+            cmd.stamp = orch.sim_time()
+            st = orch.step(cmd)
+            if st.ground_truth.vx <= 0.2:
+                break
+        return t_reach, float(st.ground_truth.pose.x - x_start)
+
+    t_dry, d_dry = _accel_and_brake("ClearNoon")
+    t_rain, d_rain = _accel_and_brake("RainFSG")
+    assert t_rain > t_dry * 1.3, f"Expected heavy rain 0-10 m/s ({t_rain:.2f} s) >> dry ({t_dry:.2f} s)"
+    assert d_rain > d_dry * 1.4, f"Expected heavy rain braking ({d_rain:.2f} m) >> dry ({d_dry:.2f} m)"

@@ -1,5 +1,4 @@
-# MIT-licensed High-Detail Formula Student Driverless Car (Purple & Orange + Carbon PBR)
-# Units: meters, Z-up, rear axle ground center at (0, 0, 0)
+# MIT-licensed High-Detail Formula Student Driverless Car (Purple & Orange + Carbon PBR); units: m, Z-up
 mtllib fsg_formula_car.mtl
 o fsg_formula_car
 v -0.34000 0.00000 0.42000
