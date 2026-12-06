@@ -322,11 +322,6 @@ class RerunRunLogger:
                 ),
                 static=True,
             )
-            self._rec.log(
-                f"world/vehicle/wheels/{wname}",
-                rr.Transform3D(translation=hub),
-                static=True,
-            )
 
     def log_static_track(self, track_raw: dict[str, Any]) -> None:
         rr = self._rr
@@ -347,6 +342,7 @@ class RerunRunLogger:
             if not pts:
                 continue
             rgb, half = _CONE_COLORS_RGB.get(col, ([180, 180, 180], [0.114, 0.114, 0.1625]))
+            rgba = [rgb[0], rgb[1], rgb[2], 95]  # semi-transparent GT cones so LiDAR returns stand out clearly
             centers = [[x, y, half[2]] for x, y in pts]
             half_sizes = [half for _ in pts]
             self._rec.log(
@@ -354,7 +350,7 @@ class RerunRunLogger:
                 rr.Boxes3D(
                     centers=centers,
                     half_sizes=half_sizes,
-                    colors=[rgb] * len(pts),
+                    colors=[rgba] * len(pts),
                     fill_mode="solid",
                 ),
                 static=True,
@@ -367,90 +363,7 @@ class RerunRunLogger:
                 strip.append(strip[0])
             self._rec.log(
                 "world/track/centerline",
-                rr.LineStrips3D([strip], colors=[[100, 116, 139]], radii=[0.04]),
-                static=True,
-            )
-
-        obstacles = track_raw.get("obstacles", [])
-        if obstacles:
-            _obs_palette: dict[str, list[int]] = {
-                "wall": [148, 163, 184],
-                "barrier": [220, 64, 56],
-                "fence": [176, 184, 196],
-                "tent": [241, 245, 249],
-                "grandstand": [100, 116, 139],
-                "container": [37, 99, 235],
-                "vehicle": [226, 232, 240],
-                "spectator": [217, 179, 130],
-                "tree": [34, 120, 56],
-                "bush": [52, 140, 68],
-                "mast": [160, 168, 180],
-                "tripod": [36, 40, 46],
-                "cone_stack": [249, 115, 22],
-                "cone_spare": [234, 179, 8],
-            }
-            obs_centers: list[list[float]] = []
-            obs_halves: list[list[float]] = []
-            obs_quats: list[Any] = []
-            obs_colors: list[list[int]] = []
-            obs_labels: list[str] = []
-            for idx, o in enumerate(obstacles):
-                hx = 0.5 * float(o["length_x"])
-                hy = 0.5 * float(o["width_y"])
-                hz = 0.5 * float(o["height_z"])
-                oz = float(o.get("z", 0.0))
-                yaw = float(o.get("yaw", 0.0))
-                obs_centers.append([float(o["x"]), float(o["y"]), oz + hz])
-                obs_halves.append([hx, hy, hz])
-                obs_quats.append(rr.Quaternion(xyzw=_euler_to_quat_xyzw(0.0, 0.0, yaw)))
-                kind = str(o.get("kind", "wall"))
-                obs_colors.append(_obs_palette.get(kind, [203, 213, 225]))
-                obs_labels.append(str(o.get("name", f"{kind}_{idx}")))
-            self._rec.log(
-                "world/track/obstacles",
-                rr.Boxes3D(
-                    centers=obs_centers,
-                    half_sizes=obs_halves,
-                    quaternions=obs_quats,
-                    colors=obs_colors,
-                    labels=obs_labels,
-                    fill_mode="solid",
-                ),
-                static=True,
-            )
-
-        ground_marks = track_raw.get("ground_marks", [])
-        if ground_marks:
-            _mark_colors: dict[str, list[int]] = {
-                "chalk_limit": [196, 224, 58],
-                "chalk_timing": [238, 64, 134],
-                "chalk_keepout": [238, 64, 134],
-                "legacy_chalk": [140, 150, 90],
-                "legacy_line": [164, 166, 158],
-                "skid_mark": [34, 36, 40],
-                "tar_seam": [22, 23, 26],
-                "asphalt_patch": [48, 50, 55],
-                "drain_grate": [90, 96, 104],
-            }
-            m_centers: list[list[float]] = []
-            m_halves: list[list[float]] = []
-            m_quats: list[Any] = []
-            m_cols: list[list[int]] = []
-            for m in ground_marks:
-                kind = str(m.get("kind", "chalk_limit"))
-                m_centers.append([float(m["x"]), float(m["y"]), 0.006])
-                m_halves.append([0.5 * float(m["length_x"]), 0.5 * float(m["width_y"]), 0.005])
-                m_quats.append(rr.Quaternion(xyzw=_euler_to_quat_xyzw(0.0, 0.0, float(m.get("yaw", 0.0)))))
-                m_cols.append(_mark_colors.get(kind, [160, 160, 160]))
-            self._rec.log(
-                "world/track/ground_marks",
-                rr.Boxes3D(
-                    centers=m_centers,
-                    half_sizes=m_halves,
-                    quaternions=m_quats,
-                    colors=m_cols,
-                    fill_mode="solid",
-                ),
+                rr.LineStrips3D([strip], colors=[[100, 116, 139, 140]], radii=[0.04]),
                 static=True,
             )
 
@@ -513,6 +426,8 @@ class RerunRunLogger:
         rr = self._rr
         dt = 0.0 if self._last_wheel_t is None else max(0.0, min(0.5, self._cur_sim_time - self._last_wheel_t))
         self._last_wheel_t = self._cur_sim_time
+        if "steering_angle" in p:
+            self._wheel_steer_rad = float(p["steering_angle"])
         for k in ("fl", "fr", "rl", "rr"):
             if k in p:
                 w = float(p[k])

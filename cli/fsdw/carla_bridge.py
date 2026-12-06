@@ -1650,6 +1650,7 @@ def run_carla_lockstep_demo(
                         {
                             "fl": gt.wheels.fl_rad_s, "fr": gt.wheels.fr_rad_s,
                             "rl": gt.wheels.rl_rad_s, "rr": gt.wheels.rr_rad_s,
+                            "steering_angle": gt.wheels.steering_angle,
                         },
                         sequence=seq,
                     )

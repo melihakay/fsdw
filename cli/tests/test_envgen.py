@@ -156,3 +156,48 @@ def test_lidar_sees_nontrack_cones_without_triggering_hits() -> None:
     assert summary.cones_hit == 0, f"Non-track cone must NOT trigger ConeHit, got {summary.cones_hit}"
     assert summary.status != core.RaceStatus.EMERGENCY, "Non-track cone must NOT trigger ObstacleCollision Emergency"
     assert not any(ev.type in (core.RaceEventType.CONE_HIT, core.RaceEventType.OBSTACLE_COLLISION) for ev in all_events)
+
+
+def test_rerun_viewer_wheels_steer_dynamically_and_hides_gt_obstacles(tmp_path) -> None:
+    """Verify Rerun 3D never shadows dynamic wheel steering with static Transform3D,
+    hides GT environment obstacle boxes, and renders GT cones with reduced opacity."""
+    import rerun as rr
+    from fsdw.rerun_viewer import RerunRunLogger
+
+    logged: list[tuple[str, object, bool]] = []
+    orig_log = rr.RecordingStream.log
+
+    def _spy_log(self, entity_path, entity, *args, static=False, **kwargs):
+        logged.append((str(entity_path), entity, bool(static)))
+        return orig_log(self, entity_path, entity, *args, static=static, **kwargs)
+
+    rr.RecordingStream.log = _spy_log  # type: ignore[method-assign]
+    try:
+        env_track = build_race_environment(_load_example("track_trackdrive.yaml"), venue="hockenheim_fsg", difficulty="hard")
+        logger = RerunRunLogger(run_id="test-run", rrd_path=tmp_path / "test.rrd", track_raw=env_track)
+
+        # CRITICAL: No static=True Transform3D on wheels (Rerun static overrides temporal!)
+        static_wheel_tfs = [
+            (p, e) for p, e, st in logged
+            if st and p.startswith("world/vehicle/wheels/") and isinstance(e, rr.Transform3D)
+        ]
+        assert not static_wheel_tfs, f"Static wheel Transform3D would freeze dynamic steering: {static_wheel_tfs}"
+
+        # Track logging: GT cones only (with reduced opacity), NO GT obstacles or ground_marks
+        paths = [p for p, _e, _st in logged]
+        assert "world/track/obstacles" not in paths
+        assert "world/track/ground_marks" not in paths
+        cone_logs = [(p, e) for p, e, _st in logged if p.startswith("world/track/cones/")]
+        assert len(cone_logs) >= 2
+
+        # Dynamic wheel steering logs non-static Transform3D on FL & FR
+        logged.clear()
+        logger.set_time(0.5)
+        logger.log_control({"steering_angle": 0.35, "acceleration": 2.0})
+        fl_tfs = [e for p, e, st in logged if not st and p == "world/vehicle/wheels/fl" and isinstance(e, rr.Transform3D)]
+        fr_tfs = [e for p, e, st in logged if not st and p == "world/vehicle/wheels/fr" and isinstance(e, rr.Transform3D)]
+        assert len(fl_tfs) == 1 and len(fr_tfs) == 1
+        logger.flush()
+    finally:
+        rr.RecordingStream.log = orig_log  # type: ignore[method-assign]
+
