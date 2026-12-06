@@ -51,3 +51,29 @@ This document captures the repo's design decisions, licensing constraints, and b
 - **No on-track marshals in driverless mode:** All people (`walker.pedestrian.*` spectators & officials) stand strictly **behind the concrete Jersey pit wall (`fsg_pit_wall`) and 2.0 m galvanized Heras catch fences (`fsg_heras_fence`)**, alongside pop-up EZ-UP tents, parked support vehicles (`MercedesSprinter`, `Ford Ambulance`), and concrete bleacher grandstands (`fsg_grandstand`).
 - **Chalk lines & unrelated ground marks:** Yellow-green chalk track-limit lines follow blue/yellow cone borders on Trackdrive/Skidpad/Autocross (omitted on Acceleration/EBS per FSG rules), paired with realistic unrelated tarmac wear (`easy`: rubber tire skid streaks, bitumen tar crack seams, outer legacy paint; `hard`: adds overlapping legacy chalk, parking grid lines, asphalt repair patches, and cast-iron drainage grates).
 - **Extra & stacked non-track cones + 100% LiDAR lockstep:** Nested 8-cone stacks (`fsg_cone_stack_{blue,yellow,orange}`) and upright/knocked spare cones appear in CARLA RGB cameras, Rerun 3D, and `_fsdw_core`'s C++20 LiDAR ray-caster (alongside every pit wall, fence, barrier, tent, spectator, van, grandstand, shipping container, and European pine/maple treeline tree), while non-track cones set `collidable: false` and remain excluded from `cones[]` so they **never** trigger `ConeHit` or `ObstacleCollision` penalties.
+
+---
+
+## 4. CARLA 1.0 (UE 5.8) Performance, VRAM & FPS Profiling Notes
+
+Benchmarked on `celebi` (NVIDIA RTX 3060 12 GB VRAM, 15 GiB RAM, Fedora 44, `-RenderOffScreen -nosound`) running the full `hockenheim_fsg` venue (`446–908` actors) with synchronous dual stereo RGB cameras (`FsdwRealisticFS` optics) + C++20 1 kHz OCD + 3D LiDAR + MCAP JPEG recording:
+
+### Measured Per-Stage & Quality-Level Breakdown
+
+| Config / Stage | Resolution | Time / Tick | Lockstep FPS | GPU Util | Peak VRAM | Notes |
+|---|---|---:|---:|---:|---:|---|
+| `_fsdw_core` (1 kHz OCD + 3D LiDAR) | — | `3.5 ms` | — | — | — | <1% of tick time |
+| Python PIL JPEG encode (2× stereo) | `1280×720` | `19.0 ms` | — | — | — | ~3% of tick time |
+| CARLA UE 5.8 (`-quality-level=Epic`) | `1280×720` stereo | `546.9 ms` | `1.83 FPS` | `100%` | `11,714 MiB` | Hits 12 GB VRAM ceiling → PCIe thrashing & OOM risk if desktop uses >500 MiB |
+| CARLA UE 5.8 (`-quality-level=High`) | `1280×720` stereo | `202.3 ms` | `4.94 FPS` | `100%` | `11,146 MiB` | 2.7× faster than `Epic`, still near 12 GB ceiling |
+| CARLA UE 5.8 (`-quality-level=Low`) | `1280×720` stereo | `213.3 ms` | `4.69 FPS` | `99%` | `8,089 MiB` | **3.6 GB VRAM saved**, 2.6× faster than `Epic`, zero OOM |
+| **CARLA UE 5.8 (`-quality-level=Low`)** *(Recommended Default)* | **`640×480` stereo** | **`72.2 ms`** | **`13.85 FPS`** | — | **~`7–8 GiB`** | Full 497 m (`906` ticks / `1,812` frames, `908` actors) completed in `65.4 s` |
+
+### Key Bottleneck Findings & Operational Best Practices
+1. **Primary FPS Bottleneck (>95% of tick time):** UE 5.8 rendering **two full deferred `SceneCapture2D` passes per lockstep tick** is strictly GPU-bound on the RTX 3060 (~`100 ms` per `1280×720` camera vs ~`30 ms` per `640×480` camera). Moving from `1280×720` (921K px/cam) to `640×480` (307K px/cam, 3× fewer pixels) lifts full-venue stereo throughput from **`4.7 FPS` → `13.85 FPS`** while keeping a tall 4:3 FOV that clearly frames both front wheels, cones, and skyline.
+2. **VRAM Ceiling & `Town10HD_Opt` Boot Footprint:** CARLA 1.0 boots into `Town10HD_Opt` (~`5,400 MiB` VRAM) before `load_world("EmptyMap")` runs, and UE5's Vulkan allocator retains pool allocations across map switches. At `-quality-level=Epic`, adding dual 720p Lumen/VSM capture targets + UE5 foliage/walkers pushes VRAM to **`11.7 / 12.2 GB`**, causing PCIe VRAM thrashing (2.7× slowdown) or `VulkanMemory.cpp Out Of Memory` crashes when desktop apps (e.g., Firefox/GNOME) occupy >500 MiB.
+3. **Recommended Launch Command (12 GB GPU):**
+   - Use **`-quality-level=Low`** with **`640×480`** stereo (the default in `fsdw carla run` and `fsdw drive --carla`): retains UE5 trees, shadows, chalk lines, pit walls, grandstands, weather puddles, and PBR car shaders while cutting VRAM by **3.6 GB** and running at **~13–15 FPS**.
+   - Wait for `client.get_world().get_map().name` (not just `client.get_server_version()`) before calling `load_world("EmptyMap")`, so `Town10HD_Opt` finishes initial streaming before switching maps.
+   - Always batch actor teardown with `client.apply_batch_sync([carla.command.DestroyActor(...)])` (`CarlaLockstepBridge.close()`) so tearing down 600–900 track & venue actors completes in milliseconds instead of timing out.
+   - For even higher throughput (~20–25 FPS), use a single mono camera (`1` instead of `2` `SceneCapture2D` passes) or `--venue clean`.
