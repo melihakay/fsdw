@@ -164,7 +164,8 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .def_readwrite("length_x", &StaticObstacle::length_x)
       .def_readwrite("width_y", &StaticObstacle::width_y)
       .def_readwrite("height_z", &StaticObstacle::height_z)
-      .def_readwrite("reflectivity", &StaticObstacle::reflectivity);
+      .def_readwrite("reflectivity", &StaticObstacle::reflectivity)
+      .def_readwrite("collidable", &StaticObstacle::collidable);
 
   py::class_<Track>(m, "Track")
       .def(py::init<>())

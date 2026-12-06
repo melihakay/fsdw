@@ -1,0 +1,14 @@
+# MIT-licensed FSDW Hockenheimring Environment Asset: fsg_mark_legacy_line
+# Units: meters, Z-up, ground center at (0,0,0)
+mtllib fsg_mark_legacy_line.mtl
+o fsg_mark_legacy_line
+v -2.00000 -0.06500 0.00500
+v 2.00000 -0.06500 0.00500
+v 2.00000 0.06500 0.00500
+v -2.00000 0.06500 0.00500
+vt 0.51500 0.01500
+vt 0.73500 0.01500
+vt 0.73500 0.48500
+vt 0.51500 0.48500
+usemtl mat_fsg_mark_legacy_line
+f 1/1 2/2 3/3 4/4

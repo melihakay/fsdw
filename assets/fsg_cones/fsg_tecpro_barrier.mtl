@@ -1,0 +1,7 @@
+# Material for fsg_tecpro_barrier
+newmtl mat_fsg_tecpro_barrier
+Ka 0.15 0.15 0.15
+Kd 1.00 1.00 1.00
+Ks 0.30 0.30 0.30
+Ns 40.0
+map_Kd tex_fsg_env_atlas.png

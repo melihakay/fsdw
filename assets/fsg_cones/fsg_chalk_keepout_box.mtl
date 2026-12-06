@@ -1,0 +1,7 @@
+# Material for fsg_chalk_keepout_box
+newmtl mat_fsg_chalk_keepout_box
+Ka 0.15 0.15 0.15
+Kd 1.00 1.00 1.00
+Ks 0.05 0.05 0.05
+Ns 8.0
+map_Kd tex_fsg_ground_marks.png

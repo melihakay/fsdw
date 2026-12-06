@@ -1,0 +1,14 @@
+# MIT-licensed FSDW Hockenheimring Environment Asset: fsg_mark_drain_grate
+# Units: meters, Z-up, ground center at (0,0,0)
+mtllib fsg_mark_drain_grate.mtl
+o fsg_mark_drain_grate
+v -0.32500 -0.32500 0.00600
+v 0.32500 -0.32500 0.00600
+v 0.32500 0.32500 0.00600
+v -0.32500 0.32500 0.00600
+vt 0.51500 0.51500
+vt 0.73500 0.51500
+vt 0.73500 0.98500
+vt 0.51500 0.98500
+usemtl mat_fsg_mark_drain_grate
+f 1/1 2/2 3/3 4/4

@@ -1,0 +1,7 @@
+# Material for fsg_hay_bale
+newmtl mat_fsg_hay_bale
+Ka 0.15 0.15 0.15
+Kd 1.00 1.00 1.00
+Ks 0.22 0.22 0.22
+Ns 20.0
+map_Kd tex_fsg_env_atlas.png

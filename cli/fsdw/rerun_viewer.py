@@ -373,6 +373,22 @@ class RerunRunLogger:
 
         obstacles = track_raw.get("obstacles", [])
         if obstacles:
+            _obs_palette: dict[str, list[int]] = {
+                "wall": [148, 163, 184],
+                "barrier": [220, 64, 56],
+                "fence": [176, 184, 196],
+                "tent": [241, 245, 249],
+                "grandstand": [100, 116, 139],
+                "container": [37, 99, 235],
+                "vehicle": [226, 232, 240],
+                "spectator": [217, 179, 130],
+                "tree": [34, 120, 56],
+                "bush": [52, 140, 68],
+                "mast": [160, 168, 180],
+                "tripod": [36, 40, 46],
+                "cone_stack": [249, 115, 22],
+                "cone_spare": [234, 179, 8],
+            }
             obs_centers: list[list[float]] = []
             obs_halves: list[list[float]] = []
             obs_quats: list[Any] = []
@@ -388,7 +404,7 @@ class RerunRunLogger:
                 obs_halves.append([hx, hy, hz])
                 obs_quats.append(rr.Quaternion(xyzw=_euler_to_quat_xyzw(0.0, 0.0, yaw)))
                 kind = str(o.get("kind", "wall"))
-                obs_colors.append([148, 163, 184] if kind in ("wall", "barrier") else [203, 213, 225])
+                obs_colors.append(_obs_palette.get(kind, [203, 213, 225]))
                 obs_labels.append(str(o.get("name", f"{kind}_{idx}")))
             self._rec.log(
                 "world/track/obstacles",
@@ -398,6 +414,41 @@ class RerunRunLogger:
                     quaternions=obs_quats,
                     colors=obs_colors,
                     labels=obs_labels,
+                    fill_mode="solid",
+                ),
+                static=True,
+            )
+
+        ground_marks = track_raw.get("ground_marks", [])
+        if ground_marks:
+            _mark_colors: dict[str, list[int]] = {
+                "chalk_limit": [196, 224, 58],
+                "chalk_timing": [238, 64, 134],
+                "chalk_keepout": [238, 64, 134],
+                "legacy_chalk": [140, 150, 90],
+                "legacy_line": [164, 166, 158],
+                "skid_mark": [34, 36, 40],
+                "tar_seam": [22, 23, 26],
+                "asphalt_patch": [48, 50, 55],
+                "drain_grate": [90, 96, 104],
+            }
+            m_centers: list[list[float]] = []
+            m_halves: list[list[float]] = []
+            m_quats: list[Any] = []
+            m_cols: list[list[int]] = []
+            for m in ground_marks:
+                kind = str(m.get("kind", "chalk_limit"))
+                m_centers.append([float(m["x"]), float(m["y"]), 0.006])
+                m_halves.append([0.5 * float(m["length_x"]), 0.5 * float(m["width_y"]), 0.005])
+                m_quats.append(rr.Quaternion(xyzw=_euler_to_quat_xyzw(0.0, 0.0, float(m.get("yaw", 0.0)))))
+                m_cols.append(_mark_colors.get(kind, [160, 160, 160]))
+            self._rec.log(
+                "world/track/ground_marks",
+                rr.Boxes3D(
+                    centers=m_centers,
+                    half_sizes=m_halves,
+                    quaternions=m_quats,
+                    colors=m_cols,
                     fill_mode="solid",
                 ),
                 static=True,

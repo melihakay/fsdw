@@ -76,8 +76,7 @@ def _color_to_str(core: Any, c: Any) -> str:
     }.get(c, "unknown")
 
 
-def load_track(core: Any, path: Path) -> tuple[Any, dict[str, Any]]:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+def track_from_dict(core: Any, raw: dict[str, Any]) -> Any:
     t = core.Track()
     t.name = raw["name"]
     t.discipline = raw["discipline"]
@@ -126,9 +125,15 @@ def load_track(core: Any, path: Path) -> tuple[Any, dict[str, Any]]:
         obs.width_y = float(o["width_y"])
         obs.height_z = float(o["height_z"])
         obs.reflectivity = float(o.get("reflectivity", 95.0))
+        obs.collidable = bool(o.get("collidable", True))
         obstacles.append(obs)
     t.obstacles = obstacles
-    return t, raw
+    return t
+
+
+def load_track(core: Any, path: Path) -> tuple[Any, dict[str, Any]]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return track_from_dict(core, raw), raw
 
 
 def load_rules(core: Any, path: Path, discipline: str) -> tuple[Any, dict[str, Any]]:

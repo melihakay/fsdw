@@ -1,0 +1,14 @@
+# MIT-licensed FSDW Hockenheimring Environment Asset: fsg_chalk_timing_4m
+# Units: meters, Z-up, ground center at (0,0,0)
+mtllib fsg_chalk_timing_4m.mtl
+o fsg_chalk_timing_4m
+v -2.20000 -0.07000 0.00800
+v 2.20000 -0.07000 0.00800
+v 2.20000 0.07000 0.00800
+v -2.20000 0.07000 0.00800
+vt 0.26500 0.01500
+vt 0.48500 0.01500
+vt 0.48500 0.48500
+vt 0.26500 0.48500
+usemtl mat_fsg_chalk_timing_4m
+f 1/1 2/2 3/3 4/4

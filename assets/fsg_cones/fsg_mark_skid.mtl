@@ -1,0 +1,7 @@
+# Material for fsg_mark_skid
+newmtl mat_fsg_mark_skid
+Ka 0.15 0.15 0.15
+Kd 1.00 1.00 1.00
+Ks 0.08 0.08 0.08
+Ns 12.0
+map_Kd tex_fsg_ground_marks.png

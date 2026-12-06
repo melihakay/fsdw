@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fsdw.envgen import build_race_environment
 from fsdw.runner import (
     REPO_ROOT,
     _color_to_str,
@@ -32,6 +33,7 @@ from fsdw.runner import (
     load_rules,
     load_track,
     load_vehicle_profile,
+    track_from_dict,
 )
 
 # Prefer MIT-licensed FSG-2026 Formula Student vehicle & props from FsdwAssets when installed.
@@ -59,10 +61,42 @@ PREFERRED_FSG_CONE_BLUEPRINTS: dict[str, str] = {
     "unknown": "static.prop.fsg_cone_orange_small",
 }
 
-FSG_CLUTTER_BLUEPRINTS: dict[str, str] = {
+FSG_CLUTTER_BLUEPRINTS: dict[str, str | tuple[str, ...]] = {
     "barrier": "static.prop.fsg_tire_barrier",
+    "tire_barrier": "static.prop.fsg_tire_barrier",
     "tent": "static.prop.fsg_pit_tent",
     "timing_gate": "static.prop.fsg_timing_gantry",
+    "timing_tripod": "static.prop.fsg_timing_tripod",
+    "pit_wall": "static.prop.fsg_pit_wall",
+    "led_board": "static.prop.fsg_led_board",
+    "tecpro_barrier": "static.prop.fsg_tecpro_barrier",
+    "heras_fence": "static.prop.fsg_heras_fence",
+    "hay_bale": "static.prop.fsg_hay_bale",
+    "grandstand": "static.prop.fsg_grandstand",
+    "shipping_container_blue": "static.prop.fsg_container_blue",
+    "shipping_container_orange": "static.prop.fsg_container_orange",
+    "floodlight_mast": "static.prop.fsg_floodlight_mast",
+    "cone_stack_blue": "static.prop.fsg_cone_stack_blue",
+    "cone_stack_yellow": "static.prop.fsg_cone_stack_yellow",
+    "cone_stack_orange": "static.prop.fsg_cone_stack_orange",
+    "tree_pine": ("static.prop.fsg_tree_pine_a", "static.prop.fsg_tree_pine_b"),
+    "tree_maple": ("static.prop.fsg_tree_maple_a", "static.prop.fsg_tree_maple_b"),
+    "tree_cypress": "static.prop.fsg_tree_cypress",
+    "bush": ("static.prop.fsg_bush_a", "static.prop.fsg_bush_b"),
+    "paddock_van": "vehicle.mercedes.sprinter",
+    "paddock_ambulance": "vehicle.ford.ambulance",
+}
+
+FSG_GROUND_MARK_BLUEPRINTS: dict[str, str] = {
+    "chalk_limit": "static.prop.fsg_chalk_line_2m",
+    "legacy_chalk": "static.prop.fsg_chalk_line_2m",
+    "chalk_timing": "static.prop.fsg_chalk_timing_4m",
+    "chalk_keepout": "static.prop.fsg_chalk_keepout_box",
+    "skid_mark": "static.prop.fsg_mark_skid",
+    "tar_seam": "static.prop.fsg_mark_tar_seam",
+    "asphalt_patch": "static.prop.fsg_mark_asphalt_patch",
+    "legacy_line": "static.prop.fsg_mark_legacy_line",
+    "drain_grate": "static.prop.fsg_mark_drain_grate",
 }
 
 CUSTOM_WEATHER_PRESETS: dict[str, dict[str, float]] = {
@@ -940,13 +974,15 @@ class CarlaLockstepBridge:
         return True
 
     def _spawn_static_obstacles(self, track_raw: dict[str, Any]) -> int:
-        """Spawn 3D static map obstacles (walls, barriers, tents, boxes) via UE 5.8 custom mesh."""
+        """Spawn 3D static map obstacles via UE 5.8 custom mesh (skipping LiDAR-only mesh proxies)."""
         spawn_fn = getattr(self.world, "spawn_custom_mesh", None)
         obstacles = track_raw.get("obstacles", [])
         if spawn_fn is None or not obstacles:
             return 0
         count = 0
         for obs in obstacles:
+            if not bool(obs.get("render_in_carla", True)):
+                continue
             verts, tris = obstacle_box_mesh_carla(
                 obs,
                 origin_x=self.cfg.origin_x,
@@ -960,7 +996,7 @@ class CarlaLockstepBridge:
         return count
 
     def _spawn_clutter_props(self, track_raw: dict[str, Any]) -> int:
-        """Spawn MIT-licensed FSG trackside props (tire barriers, pit tents, timing gantry)."""
+        """Spawn MIT-licensed Hockenheimring trackside props, non-track cones, trees, vans & spectators."""
         count = 0
         items: list[dict[str, Any]] = list(track_raw.get("clutter", [])) if self.cfg.spawn_clutter else []
         if self.cfg.spawn_timing_gantry:
@@ -970,11 +1006,77 @@ class CarlaLockstepBridge:
                     mx = 0.5 * (float(p1["x"]) + float(p2["x"]))
                     my = 0.5 * (float(p1["y"]) + float(p2["y"]))
                     line_ang = math.atan2(float(p2["y"]) - float(p1["y"]), float(p2["x"]) - float(p1["x"]))
-                    # Gantry spans along its local Y axis, so yaw aligns local Y with p1->p2
                     items.append({"kind": "timing_gate", "x": mx, "y": my, "yaw": line_ang - 0.5 * math.pi})
                     break
-        for item in items:
-            bp_name = FSG_CLUTTER_BLUEPRINTS.get(str(item.get("kind", "")))
+
+        walker_bps = list(self._bp_lib.filter("walker.pedestrian.*"))
+        walker_idx = 0
+        for idx, item in enumerate(items):
+            kind = str(item.get("kind", ""))
+            z_off = float(item.get("z", 0.0))
+            bp = None
+            if kind in ("cone_spare_upright", "cone_spare_knocked"):
+                bp = _select_cone_blueprint(self._bp_lib, str(item.get("color", "orange_small")))
+            elif kind == "spectator":
+                if not walker_bps:
+                    continue
+                bp = walker_bps[walker_idx % len(walker_bps)]
+                walker_idx += 1
+                z_off += 0.95  # CARLA walker capsule origin sits at ~0.95 m above soles
+            else:
+                bp_spec = FSG_CLUTTER_BLUEPRINTS.get(kind)
+                if not bp_spec:
+                    continue
+                candidates = bp_spec if isinstance(bp_spec, tuple) else (bp_spec,)
+                chosen = candidates[idx % len(candidates)]
+                for cand in (chosen, *candidates):
+                    try:
+                        bp = self._bp_lib.find(cand)
+                        break
+                    except Exception:
+                        continue
+            if bp is None:
+                continue
+            cp = fsdw_to_carla_pose(
+                float(item["x"]),
+                float(item["y"]),
+                z_off,
+                roll_rad=float(item.get("roll", 0.0)),
+                pitch_rad=float(item.get("pitch", 0.0)),
+                yaw_rad=float(item.get("yaw", 0.0)),
+                origin_x=self.cfg.origin_x,
+                origin_y=self.cfg.origin_y,
+                origin_z=self.cfg.origin_z,
+                origin_yaw_deg=self.cfg.origin_yaw_deg,
+            )
+            actor = self.world.try_spawn_actor(bp, _to_carla_transform(self._carla, cp))
+            if actor is not None:
+                try:
+                    actor.set_simulate_physics(False)
+                except Exception:
+                    pass
+                self._clutter_actors.append(actor)
+                count += 1
+        return count
+
+    def _spawn_ground_marks(self, track_raw: dict[str, Any]) -> int:
+        """Spawn textured FSG chalk lines, keep-out boxes, and unrelated tarmac marks."""
+        marks = track_raw.get("ground_marks", [])
+        if not marks:
+            return 0
+        count = 0
+        for m in marks:
+            kind = str(m.get("kind", ""))
+            if kind in ("chalk_limit", "legacy_chalk"):
+                mlen = float(m.get("length_x", 2.0))
+                if mlen <= 1.0:
+                    bp_name = "static.prop.fsg_chalk_line_05m"
+                elif mlen >= 3.2:
+                    bp_name = "static.prop.fsg_chalk_line_4m"
+                else:
+                    bp_name = "static.prop.fsg_chalk_line_2m"
+            else:
+                bp_name = FSG_GROUND_MARK_BLUEPRINTS.get(kind, "")
             if not bp_name:
                 continue
             try:
@@ -982,10 +1084,10 @@ class CarlaLockstepBridge:
             except Exception:
                 continue
             cp = fsdw_to_carla_pose(
-                float(item["x"]),
-                float(item["y"]),
-                0.0,
-                yaw_rad=float(item.get("yaw", 0.0)),
+                float(m["x"]),
+                float(m["y"]),
+                float(m.get("z", 0.0)),
+                yaw_rad=float(m.get("yaw", 0.0)),
                 origin_x=self.cfg.origin_x,
                 origin_y=self.cfg.origin_y,
                 origin_z=self.cfg.origin_z,
@@ -1042,7 +1144,12 @@ class CarlaLockstepBridge:
             asphalt_spawned = self._spawn_runtime_asphalt_pad()
         obstacles_spawned = self._spawn_static_obstacles(track_raw)
         clutter_spawned = self._spawn_clutter_props(track_raw)
-        lines_painted = self._spawn_painted_lines(track_raw) if track_raw.get("surface", {}).get("painted_limit_lines") else 0
+        marks_spawned = self._spawn_ground_marks(track_raw)
+        lines_painted = (
+            marks_spawned
+            if marks_spawned > 0
+            else (self._spawn_painted_lines(track_raw) if track_raw.get("surface", {}).get("painted_limit_lines") else 0)
+        )
 
         sp = track_raw["start_pose"]
         ego_pose = fsdw_to_carla_pose(
@@ -1275,34 +1382,29 @@ class CarlaLockstepBridge:
         for _spec, actor, _q in self._cameras:
             try:
                 actor.stop()
-                actor.destroy()
             except Exception:
                 pass
-        self._cameras.clear()
-        for wact, _hub in self._wheel_actors.values():
-            try:
-                wact.destroy()
-            except Exception:
-                pass
-        self._wheel_actors.clear()
-        for actor in self._cones:
-            try:
-                actor.destroy()
-            except Exception:
-                pass
-        self._cones.clear()
-        for actor in self._clutter_actors:
-            try:
-                actor.destroy()
-            except Exception:
-                pass
-        self._clutter_actors.clear()
+        to_destroy: list[Any] = [actor for _spec, actor, _q in self._cameras]
+        to_destroy.extend(wact for wact, _hub in self._wheel_actors.values())
+        to_destroy.extend(self._cones)
+        to_destroy.extend(self._clutter_actors)
         if self._ego is not None:
-            try:
-                self._ego.destroy()
-            except Exception:
-                pass
+            to_destroy.append(self._ego)
             self._ego = None
+        self._cameras.clear()
+        self._wheel_actors.clear()
+        self._cones.clear()
+        self._clutter_actors.clear()
+        if to_destroy:
+            try:
+                cmds = [self._carla.command.DestroyActor(a) for a in to_destroy]
+                self.client.apply_batch_sync(cmds, False)
+            except Exception:
+                for actor in to_destroy:
+                    try:
+                        actor.destroy()
+                    except Exception:
+                        pass
         try:
             self.world.apply_settings(self._orig_settings)
         except Exception:
@@ -1341,19 +1443,33 @@ def run_carla_lockstep_demo(
     max_lat_accel: float = 6.5,
     weather_affects_road: bool = True,
     grip_scale_override: float | None = None,
+    venue: str = "hockenheim_fsg",
+    difficulty: str = "easy",
+    chalk_lines: bool = True,
+    unrelated_ground_marks: bool = True,
 ) -> dict[str, Any]:
     """Run ``_fsdw_core`` in lockstep with CARLA 1.0 dual stereo cameras, optionally recording MCAP + JPEGs."""
     import base64
     import datetime as dt
     import hashlib
     import platform
+    import yaml
 
     from fsdw.mcap_writer import McapWriter
     from fsdw.metrics import evaluate_mcap_run
     from fsdw.report import render_html_report
 
     core = _import_core()
-    track, track_raw = load_track(core, track_path)
+    _base_track, base_track_raw = load_track(core, track_path)
+    track_raw = build_race_environment(
+        base_track_raw,
+        venue=venue,
+        difficulty=difficulty,
+        seed=seed,
+        chalk_lines=chalk_lines,
+        unrelated_ground_marks=unrelated_ground_marks,
+    )
+    track = track_from_dict(core, track_raw)
     rules, rules_raw = load_rules(core, rules_path, track_raw["discipline"])
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
 
@@ -1479,7 +1595,7 @@ def run_carla_lockstep_demo(
 
         t0 = time.perf_counter()
         if writer_ctx is not None:
-            (out_dir / "track.yaml").write_text(track_path.read_text(encoding="utf-8"), encoding="utf-8")
+            (out_dir / "track.yaml").write_text(yaml.safe_dump(track_raw, sort_keys=False), encoding="utf-8")
             with writer_ctx as writer:
                 ch_odom = writer.register_json_channel("/fsdw/ground_truth/odometry", "fsdw/GroundTruthOdometry")
                 ch_cmd = writer.register_json_channel("/fsdw/control/command", "fsdw/ControlCommand")
@@ -1717,6 +1833,7 @@ def run_carla_lockstep_demo(
             "client_version": bridge.client_version,
             "server_version": bridge.server_version,
             "scene": scene,
+            "environment": track_raw.get("environment", {}),
             "track": track_raw["name"],
             "weather": weather,
             "road_conditions": {
@@ -1777,6 +1894,10 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--no-weather-physics", action="store_true", help="Disable weather-to-road friction & rolling-resistance scaling")
     p_run.add_argument("--grip-scale", type=float, default=None, help="Override tire grip multiplier (e.g. 0.55 for wet slicks)")
     p_run.add_argument("--spawn-gantry", action="store_true")
+    p_run.add_argument("--venue", default="hockenheim_fsg", choices=["hockenheim_fsg", "clean"], help="Race venue backdrop (default: hockenheim_fsg)")
+    p_run.add_argument("--difficulty", default="easy", choices=["easy", "hard"], help="Environment distractor level (default: easy)")
+    p_run.add_argument("--no-chalk-lines", action="store_true", help="Disable FSG chalk ground markings")
+    p_run.add_argument("--no-unrelated-marks", action="store_true", help="Disable unrelated tarmac marks (skids, tar seams, legacy paint)")
     p_run.add_argument("--optics", default="realistic_fs", help="Camera optics preset: clean/realistic_fs/sun_glare/rain_storm/cinematic/gopro/dashcam")
     p_run.add_argument("--target-speed", type=float, default=11.0)
     p_run.set_defaults(func=_cmd_carla_run)
@@ -1811,6 +1932,10 @@ def _cmd_carla_run(args: argparse.Namespace) -> int:
         target_speed=args.target_speed,
         weather_affects_road=not bool(args.no_weather_physics),
         grip_scale_override=args.grip_scale,
+        venue=args.venue,
+        difficulty=args.difficulty,
+        chalk_lines=not bool(args.no_chalk_lines),
+        unrelated_ground_marks=not bool(args.no_unrelated_marks),
     )
     print(json.dumps(res, indent=2))
     return 0

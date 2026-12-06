@@ -40,4 +40,14 @@ This document captures the repo's design decisions, licensing constraints, and b
 ### Weather-Reactive Asphalt & Sky/Rain
 - `world.spawn_custom_mesh(..., "road")` in `EmptyMap` falls back to UE5's grey checkerboard `WorldGridMaterial`.
 - `FsdwAssets` ships `static.prop.fsg_asphalt_pad` (400 m × 400 m) and `static.prop.fsg_grass_apron` (900 m × 900 m), wired to CARLA 1.0's weather-reactive master road/grass materials (`M_RoadMaster` / `MF_PuddlesAndWetness`) so `WetFSG` and `RainFSG` produce true glossy rain puddles and specular glare.
-- Custom weather presets (`ClearNoon`, `LowSunGlare`, `OvercastFSG`, `WetFSG`, `RainFSG`) plus optical presets (`clean`, `realistic_fs`, `sun_glare`, `rain_storm`) are selectable via `fsdw carla run --weather ... --optics ...`.
+- Custom weather presets (`ClearNoon`, `LowSunGlare`, `OvercastFSG`, `EveningCloudy`, `LightRainCloudy`, `WetFSG`, `RainFSG`) plus optical presets (`clean`, `realistic_fs`, `sun_glare`, `rain_storm`) are selectable via `fsdw carla run --weather ... --optics ...`.
+
+---
+
+## 3. Hockenheimring FSD Race Environment (`FsdwAssets 0.7.0`)
+
+`cli/fsdw/envgen.py` automatically wraps any track with an authentic Formula Student Driverless competition venue (`--venue hockenheim_fsg` default, or `--venue clean` for ablations; `--difficulty easy` default, or `--difficulty hard`):
+- **No overhead timing gantry:** Start/finish and timing lines use **tripod-mounted light barriers** (`fsg_timing_tripod`) seated inside fluorescent pink **chalk keep-out boxes** (`fsg_chalk_keepout_box`) outside the big orange cones, plus a pit-wall-mounted digital LED timing board (`fsg_led_board`).
+- **No on-track marshals in driverless mode:** All people (`walker.pedestrian.*` spectators & officials) stand strictly **behind the concrete Jersey pit wall (`fsg_pit_wall`) and 2.0 m galvanized Heras catch fences (`fsg_heras_fence`)**, alongside pop-up EZ-UP tents, parked support vehicles (`MercedesSprinter`, `Ford Ambulance`), and concrete bleacher grandstands (`fsg_grandstand`).
+- **Chalk lines & unrelated ground marks:** Yellow-green chalk track-limit lines follow blue/yellow cone borders on Trackdrive/Skidpad/Autocross (omitted on Acceleration/EBS per FSG rules), paired with realistic unrelated tarmac wear (`easy`: rubber tire skid streaks, bitumen tar crack seams, outer legacy paint; `hard`: adds overlapping legacy chalk, parking grid lines, asphalt repair patches, and cast-iron drainage grates).
+- **Extra & stacked non-track cones + 100% LiDAR lockstep:** Nested 8-cone stacks (`fsg_cone_stack_{blue,yellow,orange}`) and upright/knocked spare cones appear in CARLA RGB cameras, Rerun 3D, and `_fsdw_core`'s C++20 LiDAR ray-caster (alongside every pit wall, fence, barrier, tent, spectator, van, grandstand, shipping container, and European pine/maple treeline tree), while non-track cones set `collidable: false` and remain excluded from `cones[]` so they **never** trigger `ConeHit` or `ObstacleCollision` penalties.

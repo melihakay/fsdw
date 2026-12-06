@@ -434,8 +434,9 @@ void RaceControl::check_obstacle_collisions(const VehicleDynamicsState& state) {
   const double car_cy = state.pose.y + center_offset_x * sw;
 
   for (const auto& obs : track_.obstacles) {
-    // Overhead beams / timing gantries with z >= 1.3 m allow the FS car to pass underneath cleanly.
-    if (obs.z >= 1.3 || obs.length_x <= 0.0 || obs.width_y <= 0.0) continue;
+    // Non-collidable LiDAR-visible clutter (e.g. non-track spare/stacked cones) and
+    // overhead beams with z >= 1.3 m do not trigger rigid ObstacleCollision emergency stops.
+    if (!obs.collidable || obs.z >= 1.3 || obs.length_x <= 0.0 || obs.width_y <= 0.0) continue;
     if (obb_overlap_2d(
             car_cx, car_cy, state.pose.yaw, car_hx, car_hy,
             obs.x, obs.y, obs.yaw, 0.5 * obs.length_x, 0.5 * obs.width_y)) {

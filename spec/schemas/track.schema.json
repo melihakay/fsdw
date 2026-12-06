@@ -114,16 +114,97 @@
         "required": ["kind", "x", "y", "yaw"],
         "additionalProperties": false,
         "properties": {
-          "kind": { "type": "string", "enum": ["barrier", "tent", "marshal", "cone_box", "timing_gate"] },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "barrier",
+              "tent",
+              "marshal",
+              "cone_box",
+              "timing_gate",
+              "timing_tripod",
+              "pit_wall",
+              "heras_fence",
+              "tecpro_barrier",
+              "hay_bale",
+              "tire_barrier",
+              "led_board",
+              "grandstand",
+              "shipping_container_blue",
+              "shipping_container_orange",
+              "floodlight_mast",
+              "cone_stack_blue",
+              "cone_stack_yellow",
+              "cone_stack_orange",
+              "cone_spare_upright",
+              "cone_spare_knocked",
+              "tree_pine",
+              "tree_maple",
+              "tree_cypress",
+              "bush",
+              "spectator",
+              "paddock_van",
+              "paddock_ambulance"
+            ]
+          },
           "x": { "type": "number" },
           "y": { "type": "number" },
-          "yaw": { "type": "number" }
+          "z": { "type": "number" },
+          "roll": { "type": "number" },
+          "pitch": { "type": "number" },
+          "yaw": { "type": "number" },
+          "color": { "type": "string", "enum": ["blue", "yellow", "orange_small", "orange_large"] },
+          "scale": { "type": "number", "exclusiveMinimum": 0 }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "venue": { "type": "string", "enum": ["hockenheim_fsg", "clean"] },
+        "difficulty": { "type": "string", "enum": ["easy", "hard"] },
+        "seed": { "type": "integer" },
+        "chalk_lines": { "type": "boolean" },
+        "unrelated_ground_marks": { "type": "boolean" }
+      }
+    },
+    "ground_marks": {
+      "type": "array",
+      "description": "Flat visual tarmac markings (FSG chalk limit/timing lines, keep-out boxes, unrelated skid marks, tar seams, patches, legacy lines, grates). Never collidable.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "x", "y", "length_x", "width_y"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "chalk_limit",
+              "chalk_timing",
+              "chalk_keepout",
+              "chalk_cone_box",
+              "legacy_line",
+              "legacy_chalk",
+              "skid_mark",
+              "tar_seam",
+              "asphalt_patch",
+              "drain_grate"
+            ]
+          },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "z": { "type": "number" },
+          "yaw": { "type": "number" },
+          "length_x": { "type": "number", "exclusiveMinimum": 0 },
+          "width_y": { "type": "number", "exclusiveMinimum": 0 },
+          "color": { "type": "string" }
         }
       }
     },
     "obstacles": {
       "type": "array",
-      "description": "3D static map obstacles (walls, concrete barriers, tents, buildings) rendered in CARLA, Rerun, and C++20 LiDAR ray-caster with full occlusion.",
+      "description": "3D static map obstacles (walls, concrete barriers, tents, buildings, LiDAR-visible environment clutter) rendered in C++20 LiDAR ray-caster with full occlusion.",
       "items": {
         "type": "object",
         "required": ["kind", "x", "y", "length_x", "width_y", "height_z"],
@@ -131,7 +212,27 @@
         "properties": {
           "id": { "type": "integer", "minimum": 0 },
           "name": { "type": "string", "minLength": 1 },
-          "kind": { "type": "string", "enum": ["wall", "barrier", "tent", "building", "box"] },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "wall",
+              "barrier",
+              "tent",
+              "building",
+              "box",
+              "cone_stack",
+              "cone_spare",
+              "tripod",
+              "fence",
+              "grandstand",
+              "container",
+              "vehicle",
+              "spectator",
+              "tree",
+              "bush",
+              "mast"
+            ]
+          },
           "x": { "type": "number" },
           "y": { "type": "number" },
           "z": { "type": "number" },
@@ -140,6 +241,8 @@
           "width_y": { "type": "number", "exclusiveMinimum": 0 },
           "height_z": { "type": "number", "exclusiveMinimum": 0 },
           "reflectivity": { "type": "number", "minimum": 1, "maximum": 255 },
+          "collidable": { "type": "boolean" },
+          "render_in_carla": { "type": "boolean" },
           "material": { "type": "string", "enum": ["sidewalk", "road", "dirt", "grass"] }
         }
       }

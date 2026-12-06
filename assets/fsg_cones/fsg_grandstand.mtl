@@ -1,0 +1,7 @@
+# Material for fsg_grandstand
+newmtl mat_fsg_grandstand
+Ka 0.15 0.15 0.15
+Kd 1.00 1.00 1.00
+Ks 0.12 0.12 0.12
+Ns 18.0
+map_Kd tex_fsg_env_atlas.png

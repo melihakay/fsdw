@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "name": "FsdwAssets",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "base_release": "carla-1.0-Linux",
-  "description": "MIT-licensed FSG-2026 Formula Student blue/yellow/orange cones and 400m flat asphalt pad.",
+  "description": "MIT-licensed FSG-2026 Formula Student cones, PBR racecar, weather-reactive tarmac/grass, and Hockenheimring FSD environment props.",
   "license": "MIT",
   "props": [
     "static.prop.fsg_cone_blue",

@@ -154,6 +154,7 @@ struct StaticObstacle {
   double width_y{0.4};
   double height_z{1.5};
   float reflectivity{95.0f};
+  bool collidable{true};
 };
 
 struct Track {

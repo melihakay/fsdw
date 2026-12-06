@@ -413,7 +413,9 @@ def test_fs_rollhoop_rig_and_weather_presets() -> None:
         CAMERA_OPTICS_PRESETS.keys()
     )
     assert PREFERRED_FS_VEHICLE_BLUEPRINT == "static.prop.fsg_formula_car"
-    assert set(FSG_CLUTTER_BLUEPRINTS.keys()) == {"barrier", "tent", "timing_gate"}
+    assert {"barrier", "tent", "timing_gate", "timing_tripod", "pit_wall", "heras_fence", "grandstand", "cone_stack_blue"}.issubset(
+        FSG_CLUTTER_BLUEPRINTS.keys()
+    )
     assert {"LowSunGlare", "OvercastFSG", "EveningCloudy", "LightRainCloudy", "WetFSG", "RainFSG"}.issubset(
         CUSTOM_WEATHER_PRESETS.keys()
     )

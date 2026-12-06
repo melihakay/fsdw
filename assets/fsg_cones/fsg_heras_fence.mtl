@@ -1,0 +1,7 @@
+# Material for fsg_heras_fence
+newmtl mat_fsg_heras_fence
+Ka 0.15 0.15 0.15
+Kd 1.00 1.00 1.00
+Ks 0.45 0.45 0.45
+Ns 64.0
+map_Kd tex_fsg_env_atlas.png
