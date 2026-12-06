@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from fsdw.carla_bridge import (
+    CAMERA_OPTICS_PRESETS,
     CUSTOM_WEATHER_PRESETS,
     FSG_CLUTTER_BLUEPRINTS,
     PREFERRED_FS_VEHICLE_BLUEPRINT,
@@ -402,10 +403,15 @@ def test_extract_lidar_compact_aligns_ground_and_cones_in_world() -> None:
 
 
 def test_fs_rollhoop_rig_and_weather_presets() -> None:
-    cams = fs_rollhoop_stereo_rig(width=1280, height=720, baseline_m=0.24)
+    cams = fs_rollhoop_stereo_rig(width=1280, height=720, baseline_m=0.24, optics="sun_glare")
     assert len(cams) == 2
     assert 1.1 <= cams[0].z <= 1.35  # True FS main roll hoop height
     assert abs((cams[1].y - cams[0].y) - 0.24) < 1e-6
+    assert cams[0].post_process_profile == "FsdwSunFlare"
+    assert cams[0].enable_postprocess_effects is True
+    assert {"clean", "realistic_fs", "sun_glare", "rain_storm", "gopro", "dashcam"}.issubset(
+        CAMERA_OPTICS_PRESETS.keys()
+    )
     assert PREFERRED_FS_VEHICLE_BLUEPRINT == "static.prop.fsg_formula_car"
     assert set(FSG_CLUTTER_BLUEPRINTS.keys()) == {"barrier", "tent", "timing_gate"}
     assert {"LowSunGlare", "OvercastFSG", "WetFSG", "RainFSG"}.issubset(CUSTOM_WEATHER_PRESETS.keys())

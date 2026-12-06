@@ -56,42 +56,109 @@ CUSTOM_WEATHER_PRESETS: dict[str, dict[str, float]] = {
     "LowSunGlare": {
         "cloudiness": 15.0,
         "precipitation": 0.0,
-        "precipitation_deposits": 0.0,
+        "precipitation_deposits": 10.0,
         "wind_intensity": 10.0,
         "sun_azimuth_angle": 180.0,
-        "sun_altitude_angle": 10.0,
-        "fog_density": 4.0,
-        "wetness": 10.0,
+        "sun_altitude_angle": 7.0,
+        "fog_density": 3.0,
+        "fog_distance": 20.0,
+        "wetness": 20.0,
+        "scattering_intensity": 2.4,
+        "mie_scattering_scale": 0.08,
+        "rayleigh_scattering_scale": 0.04,
     },
     "OvercastFSG": {
         "cloudiness": 85.0,
         "precipitation": 0.0,
-        "precipitation_deposits": 10.0,
+        "precipitation_deposits": 5.0,
         "wind_intensity": 20.0,
         "sun_azimuth_angle": 45.0,
         "sun_altitude_angle": 45.0,
         "fog_density": 8.0,
-        "wetness": 20.0,
+        "wetness": 15.0,
     },
     "WetFSG": {
-        "cloudiness": 65.0,
+        "cloudiness": 55.0,
         "precipitation": 15.0,
-        "precipitation_deposits": 65.0,
+        "precipitation_deposits": 25.0,
         "wind_intensity": 25.0,
-        "sun_azimuth_angle": 120.0,
-        "sun_altitude_angle": 35.0,
-        "fog_density": 10.0,
-        "wetness": 85.0,
+        "sun_azimuth_angle": 155.0,
+        "sun_altitude_angle": 22.0,
+        "fog_density": 5.0,
+        "wetness": 65.0,
+        "scattering_intensity": 1.3,
     },
     "RainFSG": {
         "cloudiness": 95.0,
-        "precipitation": 80.0,
-        "precipitation_deposits": 85.0,
-        "wind_intensity": 45.0,
-        "sun_azimuth_angle": 90.0,
-        "sun_altitude_angle": 28.0,
-        "fog_density": 22.0,
-        "wetness": 95.0,
+        "precipitation": 100.0,
+        "precipitation_deposits": 40.0,
+        "wind_intensity": 55.0,
+        "sun_azimuth_angle": 160.0,
+        "sun_altitude_angle": 18.0,
+        "fog_density": 10.0,
+        "fog_distance": 15.0,
+        "wetness": 85.0,
+        "scattering_intensity": 1.4,
+    },
+}
+
+# CARLA 1.0 RGB camera optical & post-process presets (see assets/carla_postprocess/Fsdw*.json)
+CAMERA_OPTICS_PRESETS: dict[str, dict[str, Any]] = {
+    "clean": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "AutomotiveHDRClean",
+        "lens_k": -1.0,
+        "lens_kcube": 0.0,
+        "lens_circle_falloff": 5.0,
+        "lens_circle_multiplier": 0.0,
+    },
+    "realistic_fs": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "FsdwRealisticFS",
+        "lens_k": -1.0,
+        "lens_kcube": 0.0,
+        "lens_circle_falloff": 5.0,
+        "lens_circle_multiplier": 0.0,
+    },
+    "sun_glare": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "FsdwSunFlare",
+        "lens_k": -1.0,
+        "lens_kcube": 0.0,
+        "lens_circle_falloff": 4.2,
+        "lens_circle_multiplier": 0.12,
+    },
+    "rain_storm": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "FsdwRainStorm",
+        "lens_k": -1.0,
+        "lens_kcube": 0.0,
+        "lens_circle_falloff": 4.0,
+        "lens_circle_multiplier": 0.15,
+    },
+    "cinematic": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "Cinematic",
+        "lens_k": -1.0,
+        "lens_kcube": 0.0,
+        "lens_circle_falloff": 5.0,
+        "lens_circle_multiplier": 0.0,
+    },
+    "gopro": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "GoPro",
+        "lens_k": -0.14,
+        "lens_kcube": 0.02,
+        "lens_circle_falloff": 3.8,
+        "lens_circle_multiplier": 0.18,
+    },
+    "dashcam": {
+        "enable_postprocess_effects": True,
+        "post_process_profile": "Dashcam",
+        "lens_k": -0.08,
+        "lens_kcube": 0.0,
+        "lens_circle_falloff": 4.5,
+        "lens_circle_multiplier": 0.10,
     },
 }
 
@@ -128,6 +195,12 @@ class CameraSpec:
     pitch_deg: float = -6.0
     yaw_deg: float = 0.0
     roll_deg: float = 0.0
+    enable_postprocess_effects: bool = True
+    post_process_profile: str = ""
+    lens_k: float = -1.0
+    lens_kcube: float = 0.0
+    lens_circle_falloff: float = 5.0
+    lens_circle_multiplier: float = 0.0
 
 
 def default_stereo_rig(width: int = 1280, height: int = 720, baseline_m: float = 0.24, fov_deg: float = 90.0) -> list[CameraSpec]:
@@ -141,13 +214,18 @@ def default_stereo_rig(width: int = 1280, height: int = 720, baseline_m: float =
 
 
 def fs_rollhoop_stereo_rig(
-    width: int = 1280, height: int = 720, baseline_m: float = 0.24, fov_deg: float = 90.0
+    width: int = 1280,
+    height: int = 720,
+    baseline_m: float = 0.24,
+    fov_deg: float = 90.0,
+    optics: str = "realistic_fs",
 ) -> list[CameraSpec]:
     """Return a true Formula Student main-roll-hoop stereo rig (z=1.22 m over nosecone & slicks)."""
     half_b = 0.5 * float(baseline_m)
+    opt = CAMERA_OPTICS_PRESETS.get(optics, CAMERA_OPTICS_PRESETS["realistic_fs"])
     return [
-        CameraSpec(name="camera_front_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.22, pitch_deg=-8.0),
-        CameraSpec(name="camera_front_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.22, pitch_deg=-8.0),
+        CameraSpec(name="camera_front_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.22, pitch_deg=-8.0, **opt),
+        CameraSpec(name="camera_front_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.22, pitch_deg=-8.0, **opt),
     ]
 
 
@@ -794,6 +872,16 @@ class CarlaLockstepBridge:
             cam_bp.set_attribute("image_size_x", str(cam_spec.width))
             cam_bp.set_attribute("image_size_y", str(cam_spec.height))
             cam_bp.set_attribute("fov", str(cam_spec.fov_deg))
+            for attr, val in (
+                ("enable_postprocess_effects", "True" if cam_spec.enable_postprocess_effects else "False"),
+                ("post_process_profile", cam_spec.post_process_profile),
+                ("lens_k", str(cam_spec.lens_k)),
+                ("lens_kcube", str(cam_spec.lens_kcube)),
+                ("lens_circle_falloff", str(cam_spec.lens_circle_falloff)),
+                ("lens_circle_multiplier", str(cam_spec.lens_circle_multiplier)),
+            ):
+                if val and cam_bp.has_attribute(attr):
+                    cam_bp.set_attribute(attr, val)
             tf = self._carla.Transform(
                 self._carla.Location(x=cam_spec.x, y=cam_spec.y, z=cam_spec.z),
                 self._carla.Rotation(pitch=cam_spec.pitch_deg, yaw=cam_spec.yaw_deg, roll=cam_spec.roll_deg),
@@ -959,6 +1047,7 @@ def run_carla_lockstep_demo(
     lidar_rain: float = 0.0,
     spawn_timing_gantry: bool = False,
     rollhoop_rig: bool = True,
+    optics: str = "realistic_fs",
     target_speed: float = 11.0,
     max_lat_accel: float = 6.5,
 ) -> dict[str, Any]:
@@ -1023,7 +1112,7 @@ def run_carla_lockstep_demo(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     cams = (
-        fs_rollhoop_stereo_rig(width=width, height=height, baseline_m=baseline_m)
+        fs_rollhoop_stereo_rig(width=width, height=height, baseline_m=baseline_m, optics=optics)
         if rollhoop_rig
         else default_stereo_rig(width=width, height=height, baseline_m=baseline_m)
     )
@@ -1346,6 +1435,7 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--lidar-dropout", type=float, default=0.0)
     p_run.add_argument("--lidar-rain", type=float, default=0.0)
     p_run.add_argument("--spawn-gantry", action="store_true")
+    p_run.add_argument("--optics", default="realistic_fs", help="Camera optics preset: clean/realistic_fs/sun_glare/rain_storm/cinematic/gopro/dashcam")
     p_run.add_argument("--target-speed", type=float, default=11.0)
     p_run.set_defaults(func=_cmd_carla_run)
 
@@ -1375,6 +1465,7 @@ def _cmd_carla_run(args: argparse.Namespace) -> int:
         lidar_dropout=args.lidar_dropout,
         lidar_rain=args.lidar_rain,
         spawn_timing_gantry=args.spawn_gantry,
+        optics=args.optics,
         target_speed=args.target_speed,
     )
     print(json.dumps(res, indent=2))

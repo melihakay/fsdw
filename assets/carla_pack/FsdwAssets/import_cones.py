@@ -28,6 +28,13 @@ CONES = [
     "fsg_grass_apron",
 ]
 
+# Bind CARLA 1.0's native UE 5.8 weather-reactive PBR materials (M_RoadMaster + MF_PuddlesAndWetness)
+# onto ground meshes so WetFSG / RainFSG produce glossy rain puddles, ripples, and specular glare.
+WEATHER_MATERIAL_OVERRIDES = {
+    "fsg_asphalt_pad": "/Game/Carla/Static/GenericMaterials/Roads/MI_Road_Asphalt_B.MI_Road_Asphalt_B",
+    "fsg_grass_apron": "/Game/Carla/Static/GenericMaterials/Ground/MI_Grass_Park.MI_Grass_Park",
+}
+
 result = {"imported": {}, "errors": []}
 try:
     unreal.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous(["/FsdwAssets"], True)
@@ -53,6 +60,13 @@ try:
         if mesh is None:
             result["errors"].append(f"{name}: no StaticMesh among {paths}")
             continue
+        mat_override_path = WEATHER_MATERIAL_OVERRIDES.get(name)
+        if mat_override_path:
+            mat_asset = unreal.load_object(None, mat_override_path)
+            if mat_asset is not None:
+                mesh.set_material(0, mat_asset)
+            else:
+                result["errors"].append(f"{name}: failed to load material override {mat_override_path}")
         # Keep the importer's own collision; only report it (editing it fails in commandlets).
         lib = unreal.EditorStaticMeshLibrary
         collision = lib.get_simple_collision_count(mesh)
