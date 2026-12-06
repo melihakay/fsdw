@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--max-lat-accel", type=float, default=8.5, help="Auto-follow lateral accel cap (m/s^2)")
     p_run.add_argument("--max-time", type=float, default=60.0, help="Maximum simulation time (s)")
     p_run.add_argument("--dynamics", type=str, default=None, help="Override dynamics backend")
+    p_run.add_argument("--venue", default="hockenheim_fsg", choices=["hockenheim_fsg", "clean"], help="Race venue environment (default: hockenheim_fsg)")
+    p_run.add_argument("--difficulty", default="easy", choices=["easy", "hard"], help="Environment clutter level (default: easy)")
     p_run.add_argument("--run-id", type=str, default=None, help="Explicit run ID")
     p_run.add_argument("--record-lidar", action="store_true", help="Record 3D LiDAR, perception cones, and planned path")
     p_run.add_argument(
@@ -245,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
                 controller=ctrl,
                 ecu_link=ecu_link,
                 ecu_dbc=ecu_dbc,
+                venue=args.venue,
+                difficulty=args.difficulty,
             )
         finally:
             if ecu_link is not None:
@@ -289,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
                 record_lidar=args.record_lidar,
                 ecu_link=ecu_link,
                 ecu_dbc=ecu_dbc,
+                venue=args.venue,
+                difficulty=args.difficulty,
             )
         finally:
             if ecu_link is not None:

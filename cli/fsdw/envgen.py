@@ -157,6 +157,17 @@ def build_race_environment(
     if venue_norm not in ("hockenheim_fsg", "clean"):
         raise ValueError(f"Unknown venue preset '{venue}'. Use 'hockenheim_fsg' or 'clean'.")
 
+    existing_env = out.get("environment")
+    if (
+        isinstance(existing_env, dict)
+        and existing_env.get("venue") == venue_norm
+        and existing_env.get("difficulty") == diff_norm
+        and bool(existing_env.get("chalk_lines", True)) == bool(chalk_lines)
+        and bool(existing_env.get("unrelated_ground_marks", True)) == bool(unrelated_ground_marks)
+        and (venue_norm == "clean" or len(out.get("clutter", [])) > 0)
+    ):
+        return out
+
     out["environment"] = {
         "venue": venue_norm,
         "difficulty": diff_norm,

@@ -346,10 +346,25 @@ def run_simulation(
     controller: Callable[[Any, Any], tuple[float, float]] | None = None,
     ecu_link: EcuPlantLink | None = None,
     ecu_dbc: DbcDatabase | None = None,
+    venue: str = "hockenheim_fsg",
+    difficulty: str = "easy",
+    chalk_lines: bool = True,
+    unrelated_ground_marks: bool = True,
 ) -> dict[str, Any]:
+    from fsdw.envgen import build_race_environment
+
     core = _import_core()
 
-    track, track_raw = load_track(core, track_path)
+    _base_track, base_track_raw = load_track(core, track_path)
+    track_raw = build_race_environment(
+        base_track_raw,
+        venue=venue,
+        difficulty=difficulty,
+        seed=seed,
+        chalk_lines=chalk_lines,
+        unrelated_ground_marks=unrelated_ground_marks,
+    )
+    track = track_from_dict(core, track_raw)
     discipline = track_raw["discipline"]
     rules, rules_raw = load_rules(core, rules_path, discipline)
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
@@ -407,6 +422,7 @@ def run_simulation(
         run_id = f"r-{now_utc.strftime('%Y-%m-%d-%H%M%S')}"
     run_dir = output_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "track.yaml").write_text(yaml.safe_dump(track_raw, sort_keys=False), encoding="utf-8")
     mcap_path = run_dir / "run.mcap"
     metadata_path = run_dir / "metadata.json"
     report_path = run_dir / "report.html"
@@ -561,6 +577,7 @@ def run_simulation(
                 "fr": gt.wheels.fr_rad_s,
                 "rl": gt.wheels.rl_rad_s,
                 "rr": gt.wheels.rr_rad_s,
+                "steering_angle": gt.wheels.steering_angle,
             }
             imu_msg = {
                 "ax": step_out.imu.linear_acceleration.x,

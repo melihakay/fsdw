@@ -1421,8 +1421,8 @@ def run_carla_lockstep_demo(
     port: int = 2000,
     map_name: str = "EmptyMap",
     weather: str = "ClearNoon",
-    width: int = 1280,
-    height: int = 720,
+    width: int = 640,
+    height: int = 480,
     baseline_m: float = 0.24,
     warmup_ticks: int = 15,
     measured_ticks: int = 60,
@@ -1447,6 +1447,7 @@ def run_carla_lockstep_demo(
     difficulty: str = "easy",
     chalk_lines: bool = True,
     unrelated_ground_marks: bool = True,
+    full_lap: bool = False,
 ) -> dict[str, Any]:
     """Run ``_fsdw_core`` in lockstep with CARLA 1.0 dual stereo cameras, optionally recording MCAP + JPEGs."""
     import base64
@@ -1471,6 +1472,10 @@ def run_carla_lockstep_demo(
     )
     track = track_from_dict(core, track_raw)
     rules, rules_raw = load_rules(core, rules_path, track_raw["discipline"])
+    if full_lap:
+        rules.laps = 1
+        rules.separate_exploration_lap = False
+        rules.dnf_timeout_s = max(float(rules.dnf_timeout_s), 120.0)
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
 
     road_cond = resolve_weather_road_conditions(weather, grip_scale_override=grip_scale_override)
@@ -1575,17 +1580,30 @@ def run_carla_lockstep_demo(
                 wheel_spins[3],
             )
 
-        for _ in range(max(1, warmup_ticks)):
-            st = orch.step()
-            gt = st.ground_truth
-            steer_rad, spins_rad = _advance_wheels(gt)
-            last_frames = bridge.step_pose(
-                gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
-                steering_angle_rad=steer_rad,
-                wheel_spins_rad=spins_rad,
-                live_cones=orch.live_cones(),
-            )
+        if full_lap:
+            # Warm up UE5/Vulkan shaders at the start pose without skipping the start line in the recording
+            sp_init = track_raw["start_pose"]
+            for _ in range(max(1, warmup_ticks)):
+                last_frames = bridge.step_pose(
+                    float(sp_init["x"]), float(sp_init["y"]), 0.0, 0.0, 0.0, float(sp_init["yaw"]),
+                    steering_angle_rad=0.0,
+                    wheel_spins_rad=(0.0, 0.0, 0.0, 0.0),
+                    live_cones=orch.live_cones(),
+                )
+        else:
+            for _ in range(max(1, warmup_ticks)):
+                st = orch.step()
+                gt = st.ground_truth
+                steer_rad, spins_rad = _advance_wheels(gt)
+                last_frames = bridge.step_pose(
+                    gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                    steering_angle_rad=steer_rad,
+                    wheel_spins_rad=spins_rad,
+                    live_cones=orch.live_cones(),
+                )
 
+        max_run_ticks = max(int(measured_ticks), 1500) if full_lap else max(1, int(measured_ticks))
+        executed_ticks = 0
         mcap_path = out_dir / "run.mcap"
         writer_ctx = McapWriter(mcap_path) if record_mcap else None
         all_events: list[dict[str, Any]] = []
@@ -1614,8 +1632,9 @@ def run_carla_lockstep_demo(
                     for c in cfg.cameras
                 }
 
-                for seq in range(max(1, measured_ticks)):
+                for seq in range(max_run_ticks):
                     st = orch.step()
+                    executed_ticks += 1
                     gt = st.ground_truth
                     steer_rad, spins_rad = _advance_wheels(gt)
                     last_frames = bridge.step_pose(
@@ -1731,8 +1750,9 @@ def run_carla_lockstep_demo(
                     if orch.is_done():
                         break
         else:
-            for _ in range(max(1, measured_ticks)):
+            for _ in range(max_run_ticks):
                 st = orch.step()
+                executed_ticks += 1
                 gt = st.ground_truth
                 steer_rad, spins_rad = _advance_wheels(gt)
                 last_frames = bridge.step_pose(
@@ -1741,8 +1761,10 @@ def run_carla_lockstep_demo(
                     wheel_spins_rad=spins_rad,
                     live_cones=orch.live_cones(),
                 )
+                if orch.is_done():
+                    break
         dt_s = time.perf_counter() - t0
-        fps = measured_ticks / max(1e-6, dt_s)
+        fps = max(1, executed_ticks) / max(1e-6, dt_s)
 
         saved: dict[str, str] = {}
         for cam_name, img in last_frames.items():
@@ -1850,7 +1872,7 @@ def run_carla_lockstep_demo(
             "dynamics": dynamics_backend,
             "resolution": f"{width}x{height}",
             "num_cameras": len(cfg.cameras),
-            "measured_ticks": measured_ticks,
+            "measured_ticks": executed_ticks,
             "elapsed_s": round(dt_s, 3),
             "lockstep_fps": round(fps, 2),
             "ms_per_step": round(1000.0 / max(1e-6, fps), 2),
@@ -1878,8 +1900,8 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--port", type=int, default=2000)
     p_run.add_argument("--map", dest="map_name", default="EmptyMap")
     p_run.add_argument("--weather", default="ClearNoon", help="CARLA preset or LowSunGlare/OvercastFSG/WetFSG/RainFSG")
-    p_run.add_argument("--width", type=int, default=1280)
-    p_run.add_argument("--height", type=int, default=720)
+    p_run.add_argument("--width", type=int, default=640)
+    p_run.add_argument("--height", type=int, default=480)
     p_run.add_argument("--baseline", type=float, default=0.24)
     p_run.add_argument("--warmup", type=int, default=15)
     p_run.add_argument("--ticks", type=int, default=60)
@@ -1899,6 +1921,7 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--difficulty", default="easy", choices=["easy", "hard"], help="Environment distractor level (default: easy)")
     p_run.add_argument("--no-chalk-lines", action="store_true", help="Disable FSG chalk ground markings")
     p_run.add_argument("--no-unrelated-marks", action="store_true", help="Disable unrelated tarmac marks (skids, tar seams, legacy paint)")
+    p_run.add_argument("--full-lap", action="store_true", help="Record a complete 1/1 lap from standing start to clean stop")
     p_run.add_argument("--optics", default="realistic_fs", help="Camera optics preset: clean/realistic_fs/sun_glare/rain_storm/cinematic/gopro/dashcam")
     p_run.add_argument("--target-speed", type=float, default=11.0)
     p_run.set_defaults(func=_cmd_carla_run)
@@ -1937,6 +1960,7 @@ def _cmd_carla_run(args: argparse.Namespace) -> int:
         difficulty=args.difficulty,
         chalk_lines=not bool(args.no_chalk_lines),
         unrelated_ground_marks=not bool(args.no_unrelated_marks),
+        full_lap=bool(args.full_lap),
     )
     print(json.dumps(res, indent=2))
     return 0

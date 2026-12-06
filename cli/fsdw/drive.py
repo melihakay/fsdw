@@ -150,10 +150,25 @@ def run_manual_drive(
     weather: str = "ClearNoon",
     script: str | None = None,
     realtime: bool = True,
+    venue: str = "hockenheim_fsg",
+    difficulty: str = "easy",
+    width: int = 640,
+    height: int = 480,
 ) -> dict[str, Any]:
     """Run an interactive or scripted manual driving session."""
+    import yaml
+    from fsdw.envgen import build_race_environment
+    from fsdw.runner import track_from_dict
+
     core = _import_core()
-    track, track_raw = load_track(core, track_path)
+    _base_track, base_track_raw = load_track(core, track_path)
+    track_raw = build_race_environment(
+        base_track_raw,
+        venue=venue,
+        difficulty=difficulty,
+        seed=seed,
+    )
+    track = track_from_dict(core, track_raw)
     rules, rules_raw = load_rules(core, rules_path, track_raw["discipline"])
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
 
@@ -198,7 +213,7 @@ def run_manual_drive(
             fs_rollhoop_stereo_rig,
         )
 
-        cams = fs_rollhoop_stereo_rig(width=640, height=360)
+        cams = fs_rollhoop_stereo_rig(width=width, height=height)
         cam_names = [c.name for c in cams]
         bridge = CarlaLockstepBridge(
             CarlaBridgeConfig(
@@ -227,7 +242,7 @@ def run_manual_drive(
     writer_obj = None
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "track.yaml").write_text(track_path.read_text(encoding="utf-8"), encoding="utf-8")
+        (out_dir / "track.yaml").write_text(yaml.safe_dump(track_raw, sort_keys=False), encoding="utf-8")
         mcap_path = out_dir / "run.mcap"
         writer_obj = McapWriter(mcap_path)
         writer_obj.__enter__()
@@ -264,6 +279,8 @@ def run_manual_drive(
     ebs_start_speed: float | None = None
     ebs_start_pos: tuple[float, float] | None = None
     ebs_stop_dist_m: float | None = None
+    wheel_spins = [0.0, 0.0, 0.0, 0.0]
+    dt_ctrl = float(oc.control_dt_s)
 
     try:
         for seq in range(max_steps):
@@ -308,8 +325,14 @@ def run_manual_drive(
 
             frames = {}
             if bridge is not None:
+                wheel_spins[0] = (wheel_spins[0] + float(gt.wheels.fl_rad_s) * dt_ctrl) % (2.0 * math.pi)
+                wheel_spins[1] = (wheel_spins[1] + float(gt.wheels.fr_rad_s) * dt_ctrl) % (2.0 * math.pi)
+                wheel_spins[2] = (wheel_spins[2] + float(gt.wheels.rl_rad_s) * dt_ctrl) % (2.0 * math.pi)
+                wheel_spins[3] = (wheel_spins[3] + float(gt.wheels.rr_rad_s) * dt_ctrl) % (2.0 * math.pi)
                 frames = bridge.step_pose(
                     gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                    steering_angle_rad=float(gt.wheels.steering_angle),
+                    wheel_spins_rad=(wheel_spins[0], wheel_spins[1], wheel_spins[2], wheel_spins[3]),
                     live_cones=orch.live_cones(),
                 )
 
@@ -336,6 +359,7 @@ def run_manual_drive(
             wheels_msg = {
                 "fl": gt.wheels.fl_rad_s, "fr": gt.wheels.fr_rad_s,
                 "rl": gt.wheels.rl_rad_s, "rr": gt.wheels.rr_rad_s,
+                "steering_angle": gt.wheels.steering_angle,
             }
             imu_msg = {
                 "ax": st.imu.linear_acceleration.x, "ay": st.imu.linear_acceleration.y,
@@ -535,6 +559,10 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p.add_argument("--carla-host", default="127.0.0.1")
     p.add_argument("--carla-port", type=int, default=2000)
     p.add_argument("--weather", default="ClearNoon")
+    p.add_argument("--venue", default="hockenheim_fsg", choices=["hockenheim_fsg", "clean"])
+    p.add_argument("--difficulty", default="easy", choices=["easy", "hard"])
+    p.add_argument("--width", type=int, default=640)
+    p.add_argument("--height", type=int, default=480)
     p.add_argument("--script", type=str, default=None, help="Scripted input t0:t1:steer:accel[:ebs],...")
     p.set_defaults(func=_cmd_drive)
 
@@ -554,6 +582,10 @@ def _cmd_drive(args: argparse.Namespace) -> int:
         carla_port=args.carla_port,
         weather=args.weather,
         script=args.script,
+        venue=args.venue,
+        difficulty=args.difficulty,
+        width=args.width,
+        height=args.height,
     )
     print(json.dumps(res, indent=2))
     return 0
