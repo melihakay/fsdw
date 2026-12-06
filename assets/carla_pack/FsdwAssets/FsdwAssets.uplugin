@@ -1,9 +1,9 @@
 {
   "FileVersion": 3,
-  "Version": 1,
-  "VersionName": "0.1.0",
+  "Version": 2,
+  "VersionName": "0.2.0",
   "FriendlyName": "FsdwAssets",
-  "Description": "MIT-licensed FSG-2026 Formula Student Driverless cones (blue, yellow, small orange, large orange)",
+  "Description": "MIT-licensed FSG-2026 Formula Student cones, open-wheel racecar, and trackside props",
   "Category": "CARLA Content Packs",
   "CreatedBy": "",
   "CreatedByURL": "",

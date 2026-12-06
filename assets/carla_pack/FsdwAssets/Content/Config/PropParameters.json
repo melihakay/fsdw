@@ -3,6 +3,10 @@
     {"Name": "fsg_cone_blue",         "Mesh": "/FsdwAssets/Static/Static/fsg_cone_blue.fsg_cone_blue",                 "Size": "Tiny"},
     {"Name": "fsg_cone_yellow",       "Mesh": "/FsdwAssets/Static/Static/fsg_cone_yellow.fsg_cone_yellow",             "Size": "Tiny"},
     {"Name": "fsg_cone_orange_small", "Mesh": "/FsdwAssets/Static/Static/fsg_cone_orange_small.fsg_cone_orange_small", "Size": "Tiny"},
-    {"Name": "fsg_cone_orange_large", "Mesh": "/FsdwAssets/Static/Static/fsg_cone_orange_large.fsg_cone_orange_large", "Size": "Small"}
+    {"Name": "fsg_cone_orange_large", "Mesh": "/FsdwAssets/Static/Static/fsg_cone_orange_large.fsg_cone_orange_large", "Size": "Small"},
+    {"Name": "fsg_formula_car",       "Mesh": "/FsdwAssets/Static/Static/fsg_formula_car.fsg_formula_car",             "Size": "Big"},
+    {"Name": "fsg_tire_barrier",      "Mesh": "/FsdwAssets/Static/Static/fsg_tire_barrier.fsg_tire_barrier",           "Size": "Medium"},
+    {"Name": "fsg_timing_gantry",     "Mesh": "/FsdwAssets/Static/Static/fsg_timing_gantry.fsg_timing_gantry",         "Size": "Huge"},
+    {"Name": "fsg_pit_tent",          "Mesh": "/FsdwAssets/Static/Static/fsg_pit_tent.fsg_pit_tent",                   "Size": "Big"}
   ]
 }

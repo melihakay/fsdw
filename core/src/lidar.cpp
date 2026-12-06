@@ -403,6 +403,10 @@ void LidarRaycaster::cast_slice(
       }
 
       if (best_t <= cfg_.max_range_m && !occluded_in_blind_zone) {
+        std::uniform_real_distribution<double> uni(0.0, 1.0);
+        if (cfg_.dropout_prob > 0.0 && uni(rng_) < cfg_.dropout_prob) {
+          continue;
+        }
         const double noisy_t = std::max(cfg_.min_range_m, best_t + cfg_.range_noise_std_m * normal_(rng_));
         LidarPoint pt{};
         pt.x = static_cast<float>(dir_local.x * noisy_t);
@@ -413,6 +417,20 @@ void LidarRaycaster::cast_slice(
         pt.ring = static_cast<uint16_t>(ri);
         pt.cone_id = best_cone_id;
         points_.push_back(pt);
+      } else if (cfg_.rain_clutter_prob > 0.0 && !occluded_in_blind_zone) {
+        std::uniform_real_distribution<double> uni(0.0, 1.0);
+        if (uni(rng_) < cfg_.rain_clutter_prob) {
+          const double r_clutter = cfg_.min_range_m + uni(rng_) * std::min(8.0, cfg_.max_range_m - cfg_.min_range_m);
+          LidarPoint pt{};
+          pt.x = static_cast<float>(dir_local.x * r_clutter);
+          pt.y = static_cast<float>(dir_local.y * r_clutter);
+          pt.z = static_cast<float>(dir_local.z * r_clutter);
+          pt.intensity = static_cast<float>(12.0 + 18.0 * uni(rng_));
+          pt.t = t_offset;
+          pt.ring = static_cast<uint16_t>(ri);
+          pt.cone_id = -1;
+          points_.push_back(pt);
+        }
       }
     }
   }

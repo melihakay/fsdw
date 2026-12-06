@@ -33,6 +33,8 @@ struct LidarConfig {
   double min_range_m{0.4};
   double max_range_m{28.0};
   double range_noise_std_m{0.015};
+  double dropout_prob{0.0};       // Random beam dropout probability [0, 1] (wet/dark surfaces)
+  double rain_clutter_prob{0.0};  // Per-ray near-range rain/fog clutter probability [0, 1]
   double small_cone_radius_m{0.114};
   double small_cone_height_m{0.325};
   double large_cone_radius_m{0.1425};

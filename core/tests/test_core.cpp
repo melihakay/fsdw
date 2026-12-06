@@ -274,6 +274,75 @@ void test_lidar_wall_obstacle_and_occlusion() {
             << " wall hits at x=9.80 m, cone behind wall occluded: " << c2_hits << " hits)\n";
 }
 
+void test_wall_obstacle_collision_triggers_emergency() {
+  Track t = make_accel_track();
+  // Overhead gantry at x=5.0, z=2.3 m (car must pass cleanly underneath)
+  StaticObstacle gantry;
+  gantry.id = 10;
+  gantry.name = "start_gantry_beam";
+  gantry.kind = "barrier";
+  gantry.x = 5.0;
+  gantry.y = 0.0;
+  gantry.z = 2.3;
+  gantry.yaw = 0.0;
+  gantry.length_x = 0.4;
+  gantry.width_y = 5.0;
+  gantry.height_z = 0.5;
+  t.obstacles.push_back(gantry);
+
+  // Ground concrete wall across track at x=12.0, z=0.0 (must trigger ObstacleCollision + Emergency!)
+  StaticObstacle wall;
+  wall.id = 11;
+  wall.name = "concrete_wall";
+  wall.kind = "wall";
+  wall.x = 12.0;
+  wall.y = 0.0;
+  wall.z = 0.0;
+  wall.yaw = 0.0;
+  wall.length_x = 0.5;
+  wall.width_y = 4.0;
+  wall.height_z = 1.6;
+  t.obstacles.push_back(wall);
+
+  DisciplineRules r;
+  r.discipline = "acceleration";
+  r.laps = 1;
+  VehicleParams vp;
+  SensorNoiseConfig sc;
+  AutoFollowConfig af;
+  OrchestratorConfig oc;
+  oc.drive_mode = DriveMode::Manual;
+  oc.start_immediately = true;
+  oc.seed = 9;
+
+  Orchestrator orch(t, r, vp, sc, af, oc);
+  ControlCommand cmd;
+  cmd.longitudinal_mode = LongitudinalMode::Acceleration;
+  cmd.acceleration = 6.0;
+
+  bool saw_collision = false;
+  bool passed_under_gantry = false;
+  for (int i = 0; i < 80; ++i) {
+    cmd.stamp = orch.sim_time();
+    auto out = orch.step(cmd);
+    if (out.ground_truth.pose.x > 6.0 && out.race.status == RaceStatus::Running) {
+      passed_under_gantry = true;
+    }
+    for (const auto& ev : out.new_events) {
+      if (ev.type == RaceEventType::ObstacleCollision && ev.cone_id == 11) {
+        saw_collision = true;
+      }
+    }
+    if (orch.is_done()) break;
+  }
+  assert(passed_under_gantry);
+  assert(saw_collision);
+  assert(orch.race_summary().status == RaceStatus::Emergency);
+  assert(orch.race_summary().as_state == AsState::Emergency);
+  assert(orch.race_summary().ebs_state == EbsState::Activated);
+  std::cout << "[PASS] 2D OBB wall collision triggers ObstacleCollision + AS_EMERGENCY + EBS_ACTIVATED\n";
+}
+
 }  // namespace
 
 int main() {
@@ -282,6 +351,7 @@ int main() {
   test_determinism_and_auto_follow_accel();
   test_lidar_raycaster_and_toppled_cones();
   test_lidar_wall_obstacle_and_occlusion();
+  test_wall_obstacle_collision_triggers_emergency();
 #ifdef FSDW_ENABLE_OCD
   test_open_car_dynamics_backend();
 #endif

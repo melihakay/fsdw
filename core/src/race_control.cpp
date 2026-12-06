@@ -44,6 +44,25 @@ double point_segment_dist_sq(double px, double py, const Vec2& a, const Vec2& b)
   return dx * dx + dy * dy;
 }
 
+// Exact 2D Separating Axis Theorem (SAT) overlap test for two yaw-oriented rectangles (OBBs).
+bool obb_overlap_2d(
+    double ax, double ay, double ayaw, double ahx, double ahy,
+    double bx, double by, double byaw, double bhx, double bhy) {
+  const double ca = std::cos(ayaw), sa = std::sin(ayaw);
+  const double cb = std::cos(byaw), sb = std::sin(byaw);
+  const double dx = bx - ax;
+  const double dy = by - ay;
+  const double axes[4][2] = {{ca, sa}, {-sa, ca}, {cb, sb}, {-sb, cb}};
+  for (const auto& axis : axes) {
+    const double ux = axis[0], uy = axis[1];
+    const double dist = std::abs(dx * ux + dy * uy);
+    const double ra = ahx * std::abs(ca * ux + sa * uy) + ahy * std::abs(-sa * ux + ca * uy);
+    const double rb = bhx * std::abs(cb * ux + sb * uy) + bhy * std::abs(-sb * ux + cb * uy);
+    if (dist > ra + rb) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 RaceControl::RaceControl(const Track& track, const DisciplineRules& rules)
@@ -153,6 +172,13 @@ void RaceControl::update(const VehicleDynamicsState& state, double dt, bool rank
 
     check_cone_hits(state);
     update_cone_dynamics(state, dt);
+    check_obstacle_collisions(state);
+    if (status_ == RaceStatus::Emergency) {
+      prev_pose_ = state.pose;
+      prev_time_ = state.time;
+      has_prev_pose_ = true;
+      return;
+    }
     check_off_course(state);
     progress_ = compute_progress(state.pose);
 
@@ -392,6 +418,33 @@ void RaceControl::update_cone_dynamics(const VehicleDynamicsState& state, double
         cone.vx = 0.0;
         cone.vy = 0.0;
       }
+    }
+  }
+}
+
+void RaceControl::check_obstacle_collisions(const VehicleDynamicsState& state) {
+  if (track_.obstacles.empty()) return;
+  const double rear_overhang = 0.55;
+  const double car_hx = 0.5 * rules_.vehicle_length_m;
+  const double car_hy = 0.5 * rules_.vehicle_width_m;
+  const double center_offset_x = car_hx - rear_overhang;
+  const double cw = std::cos(state.pose.yaw);
+  const double sw = std::sin(state.pose.yaw);
+  const double car_cx = state.pose.x + center_offset_x * cw;
+  const double car_cy = state.pose.y + center_offset_x * sw;
+
+  for (const auto& obs : track_.obstacles) {
+    // Overhead beams / timing gantries with z >= 1.3 m allow the FS car to pass underneath cleanly.
+    if (obs.z >= 1.3 || obs.length_x <= 0.0 || obs.width_y <= 0.0) continue;
+    if (obb_overlap_2d(
+            car_cx, car_cy, state.pose.yaw, car_hx, car_hy,
+            obs.x, obs.y, obs.yaw, 0.5 * obs.length_x, 0.5 * obs.width_y)) {
+      const std::string detail = "obstacle_collision:" + (obs.name.empty() ? obs.kind : obs.name);
+      pending_events_.push_back(RaceEvent{
+          state.time, RaceEventType::ObstacleCollision, obs.id, 0.0,
+          Vec3{state.pose.x, state.pose.y, state.pose.z}, detail});
+      trigger_emergency(state.time, detail);
+      return;
     }
   }
 }

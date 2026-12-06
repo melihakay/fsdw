@@ -15,7 +15,16 @@ import unreal
 SRC_DIR = os.environ.get("FSDW_CONE_SRC", "/build/fsdw_pack/obj_cm")
 DEST = "/FsdwAssets/Static/Static"  # Static/<Label>/ -> semantic label "Static"
 RESULT_FILE = "/build/fsdw_pack/import_result.json"
-CONES = ["fsg_cone_blue", "fsg_cone_yellow", "fsg_cone_orange_small", "fsg_cone_orange_large"]
+CONES = [
+    "fsg_cone_blue",
+    "fsg_cone_yellow",
+    "fsg_cone_orange_small",
+    "fsg_cone_orange_large",
+    "fsg_formula_car",
+    "fsg_tire_barrier",
+    "fsg_timing_gantry",
+    "fsg_pit_tent",
+]
 
 result = {"imported": {}, "errors": []}
 try:

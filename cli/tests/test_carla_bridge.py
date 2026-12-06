@@ -5,10 +5,14 @@ from __future__ import annotations
 import math
 
 from fsdw.carla_bridge import (
+    CUSTOM_WEATHER_PRESETS,
+    FSG_CLUTTER_BLUEPRINTS,
+    PREFERRED_FS_VEHICLE_BLUEPRINT,
     CarlaBridgeConfig,
     camera_spec_to_ros_extrinsics,
     default_stereo_rig,
     deskew_lidar_points_to_scan_end,
+    fs_rollhoop_stereo_rig,
     fsdw_to_carla_pose,
     obstacle_box_mesh_carla,
     pinhole_camera_info_dict,
@@ -395,3 +399,112 @@ def test_extract_lidar_compact_aligns_ground_and_cones_in_world() -> None:
         # Small cone radius is 0.114 m and hits are on the front surface, so centroid error < 0.18 m
         assert err < 0.18, f"Cone {cid} LiDAR world centroid off by {err:.3f} m"
         assert min(p[2] for p in pts) >= -0.02 and max(p[2] for p in pts) <= 0.55
+
+
+def test_fs_rollhoop_rig_and_weather_presets() -> None:
+    cams = fs_rollhoop_stereo_rig(width=1280, height=720, baseline_m=0.24)
+    assert len(cams) == 2
+    assert 1.1 <= cams[0].z <= 1.35  # True FS main roll hoop height
+    assert abs((cams[1].y - cams[0].y) - 0.24) < 1e-6
+    assert PREFERRED_FS_VEHICLE_BLUEPRINT == "static.prop.fsg_formula_car"
+    assert set(FSG_CLUTTER_BLUEPRINTS.keys()) == {"barrier", "tent", "timing_gate"}
+    assert {"LowSunGlare", "OvercastFSG", "WetFSG", "RainFSG"}.issubset(CUSTOM_WEATHER_PRESETS.keys())
+
+
+def test_wall_collision_and_lidar_dropout_rain() -> None:
+    import pytest
+
+    try:
+        from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_vehicle_profile
+
+        core = _import_core()
+    except Exception:
+        pytest.skip("_fsdw_core not compiled in this environment")
+
+    rules, _ = load_rules(core, REPO_ROOT / "spec/examples/rules_fsg_2026.yaml", "acceleration")
+    vp, sc, _ = load_vehicle_profile(core, REPO_ROOT / "spec/examples/vehicle_profile.yaml")
+
+    track = core.Track()
+    track.name = "wall-crash-test"
+    track.discipline = "acceleration"
+    track.start_pose = core.Pose6Dof()
+    wall = core.StaticObstacle()
+    wall.id, wall.name, wall.kind = 5, "test_barrier", "wall"
+    wall.x, wall.y, wall.z = 8.0, 0.0, 0.0
+    wall.length_x, wall.width_y, wall.height_z = 0.5, 4.0, 1.5
+    track.obstacles = [wall]
+    track.centerline = [core.Vec2(0.0, 0.0), core.Vec2(30.0, 0.0)]
+
+    af = core.AutoFollowConfig()
+    oc = core.OrchestratorConfig()
+    oc.dynamics_backend = "single-track-mf"
+    oc.drive_mode = core.DriveMode.MANUAL
+    oc.lidar.enabled = True
+    oc.start_immediately = True
+    oc.seed = 7
+
+    # Baseline clean LiDAR count vs dropout + rain clutter
+    o_clean = core.Orchestrator(track, rules, vp, sc, af, oc)
+    o_clean.step(core.ControlCommand())
+    n_clean = len(o_clean.lidar_points())
+
+    oc.lidar.dropout_prob = 0.40
+    o_drop = core.Orchestrator(track, rules, vp, sc, af, oc)
+    o_drop.step(core.ControlCommand())
+    n_drop = len(o_drop.lidar_points())
+    assert n_drop < n_clean * 0.75
+
+    # Now drive into wall and assert ObstacleCollision + Emergency + EBS
+    oc.lidar.dropout_prob = 0.0
+    orch = core.Orchestrator(track, rules, vp, sc, af, oc)
+    cmd = core.ControlCommand()
+    cmd.longitudinal_mode = core.LongitudinalMode.ACCELERATION
+    cmd.acceleration = 7.0
+    saw_collision = False
+    for _ in range(60):
+        cmd.stamp = orch.sim_time()
+        st = orch.step(cmd)
+        if any(ev.type == core.RaceEventType.OBSTACLE_COLLISION for ev in st.new_events):
+            saw_collision = True
+        if orch.is_done():
+            break
+    assert saw_collision
+    assert orch.race_summary().status == core.RaceStatus.EMERGENCY
+    assert orch.race_summary().ebs_state == core.EbsState.ACTIVATED
+
+
+def test_manual_drive_script_and_ebs_braking(tmp_path) -> None:
+    import pytest
+
+    from fsdw.drive import ManualControlState, apply_key_to_state, parse_drive_script, run_manual_drive
+
+    st = ManualControlState()
+    apply_key_to_state(st, "w")
+    assert st.acceleration_m_s2 > 0.0
+    apply_key_to_state(st, "a")
+    assert st.steering_rad > 0.0
+    apply_key_to_state(st, " ")
+    assert st.ebs_triggered is True and st.brake == 1.0
+    segs = parse_drive_script("0:2.0:0.0:8.0,2.0:5.0:0.0:-12.0:ebs")
+    assert len(segs) == 2 and segs[1][4] is True
+
+    try:
+        from fsdw.runner import REPO_ROOT, _import_core
+
+        _import_core()
+    except Exception:
+        pytest.skip("_fsdw_core not compiled in this environment")
+
+    res = run_manual_drive(
+        track_path=REPO_ROOT / "spec/examples/track_acceleration.yaml",
+        rules_path=REPO_ROOT / "spec/examples/rules_fsg_2026.yaml",
+        profile_path=REPO_ROOT / "spec/examples/vehicle_profile.yaml",
+        out_dir=tmp_path / "ebs-test",
+        dynamics_backend="open-car-dynamics",
+        max_time_s=4.5,
+        script="0.0:2.0:0.0:9.0,2.0:4.5:0.0:-12.0:ebs",
+        realtime=False,
+    )
+    assert res["ebs_start_speed_m_s"] is not None and res["ebs_start_speed_m_s"] > 11.0
+    assert res["ebs_stop_distance_m"] is not None and 2.0 < res["ebs_stop_distance_m"] < 12.0
+    assert (tmp_path / "ebs-test" / "run.mcap").exists()

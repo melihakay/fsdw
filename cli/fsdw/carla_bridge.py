@@ -22,16 +22,77 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fsdw.runner import REPO_ROOT, _import_core, load_rules, load_track, load_vehicle_profile
+from fsdw.runner import (
+    REPO_ROOT,
+    _color_to_str,
+    _extract_lidar_compact,
+    _extract_local_plan,
+    _git_sha,
+    _import_core,
+    load_rules,
+    load_track,
+    load_vehicle_profile,
+)
 
-# Prefer MIT-licensed FSG-2026 cones from the FsdwAssets content pack when installed,
-# falling back cleanly to CARLA 1.0's bundled cone/bollard props.
+# Prefer MIT-licensed FSG-2026 Formula Student vehicle & props from FsdwAssets when installed.
+PREFERRED_FS_VEHICLE_BLUEPRINT = "static.prop.fsg_formula_car"
+FALLBACK_VEHICLE_BLUEPRINT = "vehicle.mini.cooper"
+
 PREFERRED_FSG_CONE_BLUEPRINTS: dict[str, str] = {
     "blue": "static.prop.fsg_cone_blue",
     "yellow": "static.prop.fsg_cone_yellow",
     "orange_small": "static.prop.fsg_cone_orange_small",
     "orange_large": "static.prop.fsg_cone_orange_large",
     "unknown": "static.prop.fsg_cone_orange_small",
+}
+
+FSG_CLUTTER_BLUEPRINTS: dict[str, str] = {
+    "barrier": "static.prop.fsg_tire_barrier",
+    "tent": "static.prop.fsg_pit_tent",
+    "timing_gate": "static.prop.fsg_timing_gantry",
+}
+
+CUSTOM_WEATHER_PRESETS: dict[str, dict[str, float]] = {
+    "LowSunGlare": {
+        "cloudiness": 15.0,
+        "precipitation": 0.0,
+        "precipitation_deposits": 0.0,
+        "wind_intensity": 10.0,
+        "sun_azimuth_angle": 180.0,
+        "sun_altitude_angle": 10.0,
+        "fog_density": 4.0,
+        "wetness": 10.0,
+    },
+    "OvercastFSG": {
+        "cloudiness": 85.0,
+        "precipitation": 0.0,
+        "precipitation_deposits": 10.0,
+        "wind_intensity": 20.0,
+        "sun_azimuth_angle": 45.0,
+        "sun_altitude_angle": 45.0,
+        "fog_density": 8.0,
+        "wetness": 20.0,
+    },
+    "WetFSG": {
+        "cloudiness": 65.0,
+        "precipitation": 15.0,
+        "precipitation_deposits": 65.0,
+        "wind_intensity": 25.0,
+        "sun_azimuth_angle": 120.0,
+        "sun_altitude_angle": 35.0,
+        "fog_density": 10.0,
+        "wetness": 85.0,
+    },
+    "RainFSG": {
+        "cloudiness": 95.0,
+        "precipitation": 80.0,
+        "precipitation_deposits": 85.0,
+        "wind_intensity": 45.0,
+        "sun_azimuth_angle": 90.0,
+        "sun_altitude_angle": 28.0,
+        "fog_density": 22.0,
+        "wetness": 95.0,
+    },
 }
 
 DEFAULT_CONE_BLUEPRINTS: dict[str, str] = {
@@ -72,11 +133,29 @@ class CameraSpec:
 def default_stereo_rig(width: int = 1280, height: int = 720, baseline_m: float = 0.24, fov_deg: float = 90.0) -> list[CameraSpec]:
     """Return an unobstructed roof/roll-hoop mounted stereo RGB camera pair (spec/topics.md names)."""
     half_b = 0.5 * float(baseline_m)
-    # In CARLA local vehicle coordinates, +Y is right and -Y is left; z=1.65 clears roof/hood cleanly
+    # In CARLA local vehicle coordinates, +Y is right and -Y is left; z=1.65 clears hatchback roof cleanly
     return [
         CameraSpec(name="camera_front_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.65, pitch_deg=-8.0),
         CameraSpec(name="camera_front_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.65, pitch_deg=-8.0),
     ]
+
+
+def fs_rollhoop_stereo_rig(
+    width: int = 1280, height: int = 720, baseline_m: float = 0.24, fov_deg: float = 90.0
+) -> list[CameraSpec]:
+    """Return a true Formula Student main-roll-hoop stereo rig (z=1.22 m over nosecone & slicks)."""
+    half_b = 0.5 * float(baseline_m)
+    return [
+        CameraSpec(name="camera_front_left", width=width, height=height, fov_deg=fov_deg, x=0.35, y=-half_b, z=1.22, pitch_deg=-8.0),
+        CameraSpec(name="camera_front_right", width=width, height=height, fov_deg=fov_deg, x=0.35, y=half_b, z=1.22, pitch_deg=-8.0),
+    ]
+
+
+def resolve_carla_weather(carla_mod: Any, weather_name: str) -> Any:
+    """Resolve either a built-in CARLA WeatherParameters preset or a custom FSG weather preset."""
+    if weather_name in CUSTOM_WEATHER_PRESETS:
+        return carla_mod.WeatherParameters(**CUSTOM_WEATHER_PRESETS[weather_name])
+    return getattr(carla_mod.WeatherParameters, weather_name, None)
 
 
 def pinhole_camera_info_dict(spec: CameraSpec, baseline_offset_m: float = 0.0) -> dict[str, Any]:
@@ -295,14 +374,17 @@ class CarlaBridgeConfig:
     timeout_s: float = 90.0
     map_name: str = "EmptyMap"
     weather: str = "ClearNoon"
-    vehicle_blueprint: str = "vehicle.mini.cooper"
+    vehicle_blueprint: str = PREFERRED_FS_VEHICLE_BLUEPRINT
     fixed_delta_seconds: float = 0.05
     origin_x: float = 0.0
     origin_y: float = 0.0
     origin_z: float = 0.0
     origin_yaw_deg: float = 0.0
     spawn_cones: bool = True
+    spawn_clutter: bool = True
+    spawn_timing_gantry: bool = False
     spawn_asphalt_pad: bool = True
+    reload_map: bool = False
     asphalt_pad_size_m: float = 400.0
     cameras: list[CameraSpec] = field(default_factory=lambda: default_stereo_rig(1280, 720))
 
@@ -443,13 +525,17 @@ def _select_cone_blueprint(bp_lib: Any, color: str) -> Any:
 
 
 def _select_vehicle_blueprint(bp_lib: Any, preferred: str) -> Any:
-    try:
-        return bp_lib.find(preferred)
-    except Exception:
-        vehs = bp_lib.filter("vehicle.*")
-        if not vehs:
-            raise RuntimeError("No vehicle blueprints found in CARLA blueprint library")
-        return vehs[0]
+    for cand in (preferred, PREFERRED_FS_VEHICLE_BLUEPRINT, FALLBACK_VEHICLE_BLUEPRINT):
+        if not cand:
+            continue
+        try:
+            return bp_lib.find(cand)
+        except Exception:
+            continue
+    vehs = bp_lib.filter("vehicle.*")
+    if not vehs:
+        raise RuntimeError("No vehicle blueprints found in CARLA blueprint library")
+    return vehs[0]
 
 
 class CarlaLockstepBridge:
@@ -467,7 +553,7 @@ class CarlaLockstepBridge:
 
         cur_world = self.client.get_world()
         cur_map = cur_world.get_map().name.split("/")[-1]
-        if cfg.map_name and cfg.map_name != cur_map:
+        if cfg.map_name and (cfg.reload_map or cfg.map_name != cur_map):
             self.world = self.client.load_world(cfg.map_name)
         else:
             self.world = cur_world
@@ -478,13 +564,14 @@ class CarlaLockstepBridge:
         settings.fixed_delta_seconds = float(cfg.fixed_delta_seconds)
         self.world.apply_settings(settings)
 
-        weather_preset = getattr(carla.WeatherParameters, cfg.weather, None)
+        weather_preset = resolve_carla_weather(carla, cfg.weather)
         if weather_preset is not None:
             self.world.set_weather(weather_preset)
 
         self._bp_lib = self.world.get_blueprint_library()
         self._ego: Any = None
         self._cones: list[Any] = []
+        self._clutter_actors: list[Any] = []
         self._cone_actors: dict[int, tuple[Any, CarlaPose]] = {}
         self._knocked_cone_ids: set[int] = set()
         self._cameras: list[tuple[CameraSpec, Any, queue.Queue[Any]]] = []
@@ -541,12 +628,90 @@ class CarlaLockstepBridge:
             count += 1
         return count
 
+    def _spawn_clutter_props(self, track_raw: dict[str, Any]) -> int:
+        """Spawn MIT-licensed FSG trackside props (tire barriers, pit tents, timing gantry)."""
+        count = 0
+        items: list[dict[str, Any]] = list(track_raw.get("clutter", [])) if self.cfg.spawn_clutter else []
+        if self.cfg.spawn_timing_gantry:
+            for tl in track_raw.get("timing_lines", []):
+                if tl.get("role") in ("start", "start_finish"):
+                    p1, p2 = tl["p1"], tl["p2"]
+                    mx = 0.5 * (float(p1["x"]) + float(p2["x"]))
+                    my = 0.5 * (float(p1["y"]) + float(p2["y"]))
+                    line_ang = math.atan2(float(p2["y"]) - float(p1["y"]), float(p2["x"]) - float(p1["x"]))
+                    # Gantry spans along its local Y axis, so yaw aligns local Y with p1->p2
+                    items.append({"kind": "timing_gate", "x": mx, "y": my, "yaw": line_ang - 0.5 * math.pi})
+                    break
+        for item in items:
+            bp_name = FSG_CLUTTER_BLUEPRINTS.get(str(item.get("kind", "")))
+            if not bp_name:
+                continue
+            try:
+                bp = self._bp_lib.find(bp_name)
+            except Exception:
+                continue
+            cp = fsdw_to_carla_pose(
+                float(item["x"]),
+                float(item["y"]),
+                0.0,
+                yaw_rad=float(item.get("yaw", 0.0)),
+                origin_x=self.cfg.origin_x,
+                origin_y=self.cfg.origin_y,
+                origin_z=self.cfg.origin_z,
+                origin_yaw_deg=self.cfg.origin_yaw_deg,
+            )
+            actor = self.world.try_spawn_actor(bp, _to_carla_transform(self._carla, cp))
+            if actor is not None:
+                try:
+                    actor.set_simulate_physics(False)
+                except Exception:
+                    pass
+                self._clutter_actors.append(actor)
+                count += 1
+        return count
+
+    def _spawn_painted_lines(self, track_raw: dict[str, Any]) -> int:
+        """Paint crisp timing lines (and chalk limit lines if enabled) onto flat tarmac."""
+        spawn_fn = getattr(self.world, "spawn_custom_mesh", None)
+        if spawn_fn is None:
+            return 0
+        count = 0
+        for tl in track_raw.get("timing_lines", []):
+            p1, p2 = tl["p1"], tl["p2"]
+            mx = 0.5 * (float(p1["x"]) + float(p2["x"]))
+            my = 0.5 * (float(p1["y"]) + float(p2["y"]))
+            dx = float(p2["x"]) - float(p1["x"])
+            dy = float(p2["y"]) - float(p1["y"])
+            width_y = max(0.5, math.hypot(dx, dy))
+            yaw = math.atan2(dy, dx) - 0.5 * math.pi
+            strip = {
+                "x": mx,
+                "y": my,
+                "z": 0.002,
+                "yaw": yaw,
+                "length_x": 0.14,
+                "width_y": width_y,
+                "height_z": 0.006,
+            }
+            verts, tris = obstacle_box_mesh_carla(
+                strip,
+                origin_x=self.cfg.origin_x,
+                origin_y=self.cfg.origin_y,
+                origin_z=self.cfg.origin_z,
+                origin_yaw_deg=self.cfg.origin_yaw_deg,
+            )
+            spawn_fn(verts, tris, "sidewalk")
+            count += 1
+        return count
+
     def setup_scene(self, track_raw: dict[str, Any]) -> dict[str, Any]:
-        """Spawn flat tarmac (in EmptyMap), 3D walls/obstacles, physics-off ego, FS cones, and stereo rig."""
+        """Spawn flat tarmac (in EmptyMap), 3D walls/obstacles, props, physics-off ego, FS cones, and stereo rig."""
         asphalt_spawned = False
         if self.cfg.spawn_asphalt_pad and self.world.get_map().name.endswith("EmptyMap"):
             asphalt_spawned = self._spawn_runtime_asphalt_pad()
         obstacles_spawned = self._spawn_static_obstacles(track_raw)
+        clutter_spawned = self._spawn_clutter_props(track_raw)
+        lines_painted = self._spawn_painted_lines(track_raw) if track_raw.get("surface", {}).get("painted_limit_lines") else 0
 
         sp = track_raw["start_pose"]
         ego_pose = fsdw_to_carla_pose(
@@ -609,6 +774,8 @@ class CarlaLockstepBridge:
             "map": self.world.get_map().name,
             "asphalt_pad_spawned": asphalt_spawned,
             "obstacles_spawned": obstacles_spawned,
+            "clutter_spawned": clutter_spawned,
+            "lines_painted": lines_painted,
             "vehicle": self._ego.type_id,
             "cones_spawned": spawned_cones,
             "cameras": [c.name for c, _, _ in self._cameras],
@@ -714,6 +881,12 @@ class CarlaLockstepBridge:
             except Exception:
                 pass
         self._cones.clear()
+        for actor in self._clutter_actors:
+            try:
+                actor.destroy()
+            except Exception:
+                pass
+        self._clutter_actors.clear()
         if self._ego is not None:
             try:
                 self._ego.destroy()
@@ -747,16 +920,33 @@ def run_carla_lockstep_demo(
     origin_z: float = 0.5,
     origin_yaw_deg: float = 0.0,
     seed: int = 7,
+    record_mcap: bool = False,
+    jpeg_quality: int = 80,
+    lidar_dropout: float = 0.0,
+    lidar_rain: float = 0.0,
+    spawn_timing_gantry: bool = False,
+    rollhoop_rig: bool = True,
+    target_speed: float = 11.0,
+    max_lat_accel: float = 6.5,
 ) -> dict[str, Any]:
-    """Run ``_fsdw_core`` in lockstep with CARLA 1.0 dual stereo cameras and save sample frames."""
+    """Run ``_fsdw_core`` in lockstep with CARLA 1.0 dual stereo cameras, optionally recording MCAP + JPEGs."""
+    import base64
+    import datetime as dt
+    import hashlib
+    import platform
+
+    from fsdw.mcap_writer import McapWriter
+    from fsdw.metrics import evaluate_mcap_run
+    from fsdw.report import render_html_report
+
     core = _import_core()
     track, track_raw = load_track(core, track_path)
-    rules, _ = load_rules(core, rules_path, track_raw["discipline"])
+    rules, rules_raw = load_rules(core, rules_path, track_raw["discipline"])
     vp, sensor_cfg, profile_raw = load_vehicle_profile(core, profile_path)
 
     af = core.AutoFollowConfig()
-    af.target_speed_m_s = 12.0
-    af.max_lateral_accel_m_s2 = 7.0
+    af.target_speed_m_s = float(target_speed)
+    af.max_lateral_accel_m_s2 = float(max_lat_accel)
     af.max_accel_m_s2 = vp.max_accel_m_s2
     af.max_decel_m_s2 = vp.max_decel_m_s2
     af.max_steering_rad = vp.max_steering_angle_rad
@@ -766,17 +956,44 @@ def run_carla_lockstep_demo(
     oc.dynamics_backend = dynamics_backend
     oc.clock_mode = core.ClockMode.STEP_SYNCED
     oc.drive_mode = core.DriveMode.AUTO_FOLLOW
-    oc.lidar.enabled = False
+    oc.lidar.enabled = bool(record_mcap)
+    oc.lidar.dropout_prob = float(lidar_dropout)
+    oc.lidar.rain_clutter_prob = float(lidar_rain)
     oc.seed = int(seed)
     oc.start_immediately = True
     oc.steering_delay_ms = float(profile_raw["actuation"]["steering_delay_ms"])
     oc.brake_delay_ms = float(profile_raw["actuation"]["brake_delay_ms"])
     oc.drive_delay_ms = float(profile_raw["actuation"].get("drive_delay_ms", 15.0))
+    for s in profile_raw.get("sensors", []):
+        if s.get("type") == "lidar" and "extrinsics" in s:
+            ex = s["extrinsics"]
+            lp = core.Pose6Dof()
+            lp.x = float(ex.get("x", oc.lidar.extrinsics.x))
+            lp.y = float(ex.get("y", oc.lidar.extrinsics.y))
+            lp.z = float(ex.get("z", oc.lidar.extrinsics.z))
+            lp.roll = float(ex.get("roll", 0.0))
+            lp.pitch = float(ex.get("pitch", 0.0))
+            lp.yaw = float(ex.get("yaw", 0.0))
+            oc.lidar.extrinsics = lp
+            break
+    lidar_ext = (
+        float(oc.lidar.extrinsics.x),
+        float(oc.lidar.extrinsics.y),
+        float(oc.lidar.extrinsics.z),
+        float(oc.lidar.extrinsics.roll),
+        float(oc.lidar.extrinsics.pitch),
+        float(oc.lidar.extrinsics.yaw),
+    )
 
     orch = core.Orchestrator(track, rules, vp, sensor_cfg, af, oc)
     orch.reset(int(seed))
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    cams = (
+        fs_rollhoop_stereo_rig(width=width, height=height, baseline_m=baseline_m)
+        if rollhoop_rig
+        else default_stereo_rig(width=width, height=height, baseline_m=baseline_m)
+    )
     cfg = CarlaBridgeConfig(
         host=host,
         port=port,
@@ -787,25 +1004,174 @@ def run_carla_lockstep_demo(
         origin_y=origin_y,
         origin_z=origin_z,
         origin_yaw_deg=origin_yaw_deg,
-        cameras=default_stereo_rig(width=width, height=height, baseline_m=baseline_m),
+        spawn_timing_gantry=spawn_timing_gantry,
+        cameras=cams,
     )
 
+    cl_pts = [(float(p["x"]), float(p["y"])) for p in track_raw.get("centerline", [])]
     bridge = CarlaLockstepBridge(cfg)
     try:
         scene = bridge.setup_scene(track_raw)
 
         # Warm-up ticks (shader compilation & initial vehicle motion)
         last_frames: dict[str, Any] = {}
+        st: Any = None
         for _ in range(max(1, warmup_ticks)):
             st = orch.step()
             gt = st.ground_truth
-            last_frames = bridge.step_pose(gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw)
+            last_frames = bridge.step_pose(
+                gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                live_cones=orch.live_cones(),
+            )
+
+        mcap_path = out_dir / "run.mcap"
+        writer_ctx = McapWriter(mcap_path) if record_mcap else None
+        all_events: list[dict[str, Any]] = []
+        all_laps: list[dict[str, Any]] = []
+        trajectory: list[tuple[float, float, float]] = []
+        cam_frames_recorded = 0
 
         t0 = time.perf_counter()
-        for _ in range(max(1, measured_ticks)):
-            st = orch.step()
-            gt = st.ground_truth
-            last_frames = bridge.step_pose(gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw)
+        if writer_ctx is not None:
+            (out_dir / "track.yaml").write_text(track_path.read_text(encoding="utf-8"), encoding="utf-8")
+            with writer_ctx as writer:
+                ch_odom = writer.register_json_channel("/fsdw/ground_truth/odometry", "fsdw/GroundTruthOdometry")
+                ch_cmd = writer.register_json_channel("/fsdw/control/command", "fsdw/ControlCommand")
+                ch_wheels = writer.register_json_channel("/fsdw/vehicle/wheel_speeds", "fsdw/WheelSpeeds")
+                ch_imu = writer.register_json_channel("/fsdw/sensors/imu_main/data", "fsdw/Imu")
+                ch_race = writer.register_json_channel("/fsdw/race/state", "fsdw/RaceState")
+                ch_events = writer.register_json_channel("/fsdw/race/events", "fsdw/RaceEvent")
+                ch_laps = writer.register_json_channel("/fsdw/race/laps", "fsdw/LapResult")
+                ch_lidar = writer.register_json_channel("/fsdw/sensors/lidar_main/points", "fsdw/LidarPointsCompact")
+                ch_perc = writer.register_json_channel("/fsdw/perception/cones", "fsdw/ConeArray")
+                ch_plan = writer.register_json_channel("/fsdw/planning/path", "fsdw/Path2D")
+                ch_cams = {
+                    c.name: writer.register_json_channel(
+                        f"/fsdw/sensors/{c.name}/image_compressed", "fsdw/CompressedImage"
+                    )
+                    for c in cfg.cameras
+                }
+
+                for seq in range(max(1, measured_ticks)):
+                    st = orch.step()
+                    gt = st.ground_truth
+                    last_frames = bridge.step_pose(
+                        gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                        live_cones=orch.live_cones(),
+                    )
+                    t_ns = int(round(st.sim_time * 1e9))
+                    trajectory.append((gt.pose.x, gt.pose.y, gt.vx))
+                    writer.write_json_message(
+                        ch_odom, t_ns,
+                        {
+                            "time": st.sim_time,
+                            "x": gt.pose.x, "y": gt.pose.y, "z": gt.pose.z,
+                            "roll": gt.pose.roll, "pitch": gt.pose.pitch, "yaw": gt.pose.yaw,
+                            "vx": gt.vx, "vy": gt.vy, "yaw_rate": gt.yaw_rate,
+                        },
+                        sequence=seq,
+                    )
+                    writer.write_json_message(
+                        ch_cmd, t_ns,
+                        {
+                            "stamp": st.applied_command.stamp,
+                            "steering_angle": st.applied_command.steering_angle,
+                            "acceleration": st.applied_command.acceleration,
+                        },
+                        sequence=seq,
+                    )
+                    writer.write_json_message(
+                        ch_wheels, t_ns,
+                        {
+                            "fl": gt.wheels.fl_rad_s, "fr": gt.wheels.fr_rad_s,
+                            "rl": gt.wheels.rl_rad_s, "rr": gt.wheels.rr_rad_s,
+                        },
+                        sequence=seq,
+                    )
+                    writer.write_json_message(
+                        ch_imu, t_ns,
+                        {
+                            "ax": st.imu.linear_acceleration.x, "ay": st.imu.linear_acceleration.y,
+                            "az": st.imu.linear_acceleration.z, "gx": st.imu.angular_velocity.x,
+                            "gy": st.imu.angular_velocity.y, "gz": st.imu.angular_velocity.z,
+                        },
+                        sequence=seq,
+                    )
+                    writer.write_json_message(
+                        ch_race, t_ns,
+                        {
+                            "status": st.race.status.name, "as_state": st.race.as_state.name,
+                            "current_lap": st.race.current_lap, "elapsed_time": st.race.elapsed_time,
+                            "cones_hit": st.race.cones_hit, "off_course_count": st.race.off_course_count,
+                            "penalty_time": st.race.penalty_time, "progress": st.race.progress,
+                        },
+                        sequence=seq,
+                    )
+                    lidar_compact = _extract_lidar_compact(
+                        orch.lidar_points(),
+                        lidar_extrinsics=lidar_ext,
+                        vx=float(gt.vx),
+                        vy=float(gt.vy),
+                        yaw_rate=float(gt.yaw_rate),
+                        scan_duration_s=float(oc.control_dt_s),
+                    )
+                    writer.write_json_message(
+                        ch_lidar, t_ns, {"frame": "base_link", "pts": lidar_compact}, sequence=seq
+                    )
+                    det_cones = [
+                        {
+                            "id": int(c.id), "x": round(float(c.x), 3), "y": round(float(c.y), 3),
+                            "z": round(float(c.z), 3), "color": _color_to_str(core, c.color),
+                            "confidence": round(float(c.confidence), 3),
+                        }
+                        for c in st.mock_cones
+                    ]
+                    writer.write_json_message(ch_perc, t_ns, {"cones": det_cones}, sequence=seq)
+                    plan_pts = _extract_local_plan(cl_pts, bool(track.closed_loop), gt.pose.x, gt.pose.y)
+                    writer.write_json_message(ch_plan, t_ns, {"points": plan_pts}, sequence=seq)
+
+                    for cname, img in last_frames.items():
+                        if cname in ch_cams:
+                            jpg = carla_bgra_to_jpeg(img.raw_data, width, height, quality=jpeg_quality)
+                            writer.write_json_message(
+                                ch_cams[cname], t_ns,
+                                {
+                                    "format": "jpeg",
+                                    "width": int(width),
+                                    "height": int(height),
+                                    "data_b64": base64.b64encode(jpg).decode("ascii"),
+                                },
+                                sequence=seq,
+                            )
+                            cam_frames_recorded += 1
+
+                    for ev in st.new_events:
+                        ev_d = {
+                            "time": ev.time, "type": ev.type.name, "cone_id": ev.cone_id,
+                            "penalty_seconds": ev.penalty_seconds, "x": ev.location.x,
+                            "y": ev.location.y, "details": ev.details,
+                        }
+                        all_events.append(ev_d)
+                        writer.write_json_message(ch_events, int(round(ev.time * 1e9)), ev_d)
+                    for lap in st.new_laps:
+                        lap_d = {
+                            "lap_number": lap.lap_number, "is_exploration_lap": lap.is_exploration_lap,
+                            "lap_time": lap.lap_time, "cones_hit": lap.cones_hit,
+                            "off_course_count": lap.off_course_count,
+                            "penalty_time": lap.penalty_time, "valid": lap.valid,
+                        }
+                        all_laps.append(lap_d)
+                        writer.write_json_message(ch_laps, t_ns, lap_d)
+                    if orch.is_done():
+                        break
+        else:
+            for _ in range(max(1, measured_ticks)):
+                st = orch.step()
+                gt = st.ground_truth
+                last_frames = bridge.step_pose(
+                    gt.pose.x, gt.pose.y, gt.pose.z, gt.pose.roll, gt.pose.pitch, gt.pose.yaw,
+                    live_cones=orch.live_cones(),
+                )
         dt_s = time.perf_counter() - t0
         fps = measured_ticks / max(1e-6, dt_s)
 
@@ -815,11 +1181,92 @@ def run_carla_lockstep_demo(
             img.save_to_disk(str(png_path))
             saved[cam_name] = str(png_path)
 
+        if record_mcap and mcap_path.exists():
+            now_utc = dt.datetime.now(dt.timezone.utc)
+            run_id = out_dir.name
+            final_race = orch.race_summary()
+            summary_dict = {
+                "status": final_race.status.name,
+                "as_state": final_race.as_state.name,
+                "current_lap": final_race.current_lap,
+                "total_laps": final_race.total_laps,
+                "elapsed_time": final_race.elapsed_time,
+                "cones_hit": final_race.cones_hit,
+                "off_course_count": final_race.off_course_count,
+                "penalty_time": final_race.penalty_time,
+                "corrected_time": final_race.corrected_time,
+                "score": final_race.score,
+                "stopped_cleanly": final_race.stopped_cleanly,
+                "steps": orch.step_count(),
+                "sim_time": orch.sim_time(),
+            }
+            report_path = out_dir / "report.html"
+            metadata = {
+                "run_id": run_id,
+                "spec_version": "0.1.0",
+                "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "source": "sim",
+                "loop": "sil",
+                "clock": "step_synced",
+                "ros_distro": profile_raw["ros_distro"],
+                "drive_mode": "auto_follow",
+                "perception_mode": "raw",
+                "ecu": profile_raw["ecu"]["mode"],
+                "recording": "debug_compressed",
+                "camera_transport": "jpeg_mcap",
+                "stack": {"name": "fsdw-auto-follow", "git_sha": _git_sha()},
+                "vehicle_profile": {
+                    "id": profile_raw["profile"],
+                    "version": int(profile_raw["version"]),
+                    "sha256": hashlib.sha256(profile_path.read_bytes()).hexdigest(),
+                },
+                "scenario": {
+                    "track": track.name,
+                    "discipline": track_raw["discipline"],
+                    "rules": f"{rules_raw['competition']}-{rules_raw['year']}",
+                    "weather": weather.lower(),
+                    "seed": int(seed),
+                    "faults": [],
+                },
+                "platform": {
+                    "arch": "arm64" if platform.machine().lower() in ("aarch64", "arm64") else "amd64",
+                    "cpu": platform.processor() or platform.machine(),
+                },
+                "simulator": {
+                    "version": "0.1.0",
+                    "dynamics": orch.dynamics_backend_name(),
+                    "lidar_raycaster": "fsdw-headless-raycaster",
+                    "carla": bridge.server_version,
+                },
+                "artifacts": {
+                    "mcap": str(mcap_path),
+                    "report": str(report_path),
+                    "mcap_sha256": hashlib.sha256(mcap_path.read_bytes()).hexdigest(),
+                },
+            }
+            (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+            metrics = evaluate_mcap_run(mcap_path, centerline=cl_pts, closed_loop=bool(track.closed_loop))
+            (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+            live_cones_meta = [
+                {
+                    "id": c.id,
+                    "x": c.x,
+                    "y": c.y,
+                    "color": _color_to_str(core, c.color),
+                    "knocked_over": c.knocked_over,
+                }
+                for c in orch.live_cones()
+            ]
+            render_html_report(
+                report_path, metadata, summary_dict, live_cones_meta, trajectory, all_laps, all_events, metrics=metrics
+            )
+
         summary = {
             "client_version": bridge.client_version,
             "server_version": bridge.server_version,
             "scene": scene,
             "track": track_raw["name"],
+            "weather": weather,
             "dynamics": dynamics_backend,
             "resolution": f"{width}x{height}",
             "num_cameras": len(cfg.cameras),
@@ -828,6 +1275,8 @@ def run_carla_lockstep_demo(
             "lockstep_fps": round(fps, 2),
             "ms_per_step": round(1000.0 / max(1e-6, fps), 2),
             "final_speed_m_s": round(float(st.ground_truth.vx), 2),
+            "record_mcap": bool(record_mcap),
+            "cam_frames_recorded": cam_frames_recorded,
             "saved_frames": saved,
         }
         (out_dir / "carla_bridge_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -848,7 +1297,7 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--host", default="127.0.0.1")
     p_run.add_argument("--port", type=int, default=2000)
     p_run.add_argument("--map", dest="map_name", default="EmptyMap")
-    p_run.add_argument("--weather", default="ClearNoon")
+    p_run.add_argument("--weather", default="ClearNoon", help="CARLA preset or LowSunGlare/OvercastFSG/WetFSG/RainFSG")
     p_run.add_argument("--width", type=int, default=1280)
     p_run.add_argument("--height", type=int, default=720)
     p_run.add_argument("--baseline", type=float, default=0.24)
@@ -859,6 +1308,12 @@ def register_cli(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-
     p_run.add_argument("--origin-y", type=float, default=0.0)
     p_run.add_argument("--origin-z", type=float, default=0.5)
     p_run.add_argument("--origin-yaw", type=float, default=0.0)
+    p_run.add_argument("--record-mcap", action="store_true", help="Record run.mcap with synced stereo JPEGs + LiDAR")
+    p_run.add_argument("--jpeg-quality", type=int, default=80)
+    p_run.add_argument("--lidar-dropout", type=float, default=0.0)
+    p_run.add_argument("--lidar-rain", type=float, default=0.0)
+    p_run.add_argument("--spawn-gantry", action="store_true")
+    p_run.add_argument("--target-speed", type=float, default=11.0)
     p_run.set_defaults(func=_cmd_carla_run)
 
 
@@ -882,6 +1337,12 @@ def _cmd_carla_run(args: argparse.Namespace) -> int:
         origin_y=args.origin_y,
         origin_z=args.origin_z,
         origin_yaw_deg=args.origin_yaw,
+        record_mcap=args.record_mcap,
+        jpeg_quality=args.jpeg_quality,
+        lidar_dropout=args.lidar_dropout,
+        lidar_rain=args.lidar_rain,
+        spawn_timing_gantry=args.spawn_gantry,
+        target_speed=args.target_speed,
     )
     print(json.dumps(res, indent=2))
     return 0

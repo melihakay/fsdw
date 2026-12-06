@@ -26,6 +26,7 @@ _PLUGIN_MODULES = (
     "fsdw.platform.cli",
     "fsdw.rl",
     "fsdw.carla_bridge",
+    "fsdw.drive",
 )
 
 

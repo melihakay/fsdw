@@ -65,7 +65,8 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .value("EMERGENCY", RaceEventType::Emergency)
       .value("FAULT_INJECTED", RaceEventType::FaultInjected)
       .value("DEADLINE_MISS", RaceEventType::DeadlineMiss)
-      .value("AS_STATE_CHANGE", RaceEventType::AsStateChange);
+      .value("AS_STATE_CHANGE", RaceEventType::AsStateChange)
+      .value("OBSTACLE_COLLISION", RaceEventType::ObstacleCollision);
 
   py::enum_<LongitudinalMode>(m, "LongitudinalMode")
       .value("ACCELERATION", LongitudinalMode::Acceleration)
@@ -270,7 +271,9 @@ PYBIND11_MODULE(_fsdw_core, m) {
       .def_readwrite("h_fov_max_rad", &LidarConfig::h_fov_max_rad)
       .def_readwrite("min_range_m", &LidarConfig::min_range_m)
       .def_readwrite("max_range_m", &LidarConfig::max_range_m)
-      .def_readwrite("range_noise_std_m", &LidarConfig::range_noise_std_m);
+      .def_readwrite("range_noise_std_m", &LidarConfig::range_noise_std_m)
+      .def_readwrite("dropout_prob", &LidarConfig::dropout_prob)
+      .def_readwrite("rain_clutter_prob", &LidarConfig::rain_clutter_prob);
 
   py::class_<OrchestratorConfig>(m, "OrchestratorConfig")
       .def(py::init<>())

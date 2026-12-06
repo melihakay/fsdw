@@ -56,7 +56,8 @@ enum class RaceEventType : uint8_t {
   Emergency = 8,
   FaultInjected = 9,
   DeadlineMiss = 10,
-  AsStateChange = 11
+  AsStateChange = 11,
+  ObstacleCollision = 12
 };
 
 enum class LongitudinalMode : uint8_t { Acceleration = 0, Torque = 1 };

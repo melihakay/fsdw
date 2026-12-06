@@ -301,7 +301,338 @@ def generate_all(out_dir: Path = OUT_DIR) -> list[Path]:
     (out_dir / "fsg_asphalt_pad.obj").write_text(asp_obj, encoding="utf-8")
     (out_dir / "fsg_asphalt_pad.mtl").write_text(asp_mtl, encoding="utf-8")
     written.extend([out_dir / "fsg_asphalt_pad.obj", out_dir / "fsg_asphalt_pad.mtl", asp_tex])
+
+    # ── FsdwAssets 0.2.0: MIT-licensed FS open-wheel car + trackside props ──
+    written.extend(_generate_formula_car(out_dir))
+    written.extend(_generate_tire_barrier(out_dir))
+    written.extend(_generate_timing_gantry(out_dir))
+    written.extend(_generate_pit_tent(out_dir))
     return written
+
+
+class _AtlasObjBuilder:
+    """Helper for building clean single-material, 8-swatch UV-mapped OBJ meshes (Z-up, meters)."""
+
+    def __init__(self, name: str, swatches: list[tuple[int, int, int]]) -> None:
+        self.name = name
+        self.swatches = swatches
+        self.verts: list[tuple[float, float, float]] = []
+        self.uvs: list[tuple[float, float]] = []
+        self.faces: list[list[tuple[int, int]]] = []
+        # Pre-register one UV coordinate centered in each horizontal swatch strip
+        n = max(1, len(swatches))
+        self.swatch_uv: list[int] = []
+        for i in range(n):
+            u = (i + 0.5) / n
+            self.uvs.append((u, 0.5))
+            self.swatch_uv.append(len(self.uvs))
+
+    def _add_v(self, x: float, y: float, z: float) -> int:
+        self.verts.append((x, y, z))
+        return len(self.verts)
+
+    def add_box(
+        self,
+        x0: float,
+        x1: float,
+        y0: float,
+        y1: float,
+        z0: float,
+        z1: float,
+        swatch_idx: int,
+    ) -> None:
+        uv = self.swatch_uv[swatch_idx]
+        b0 = self._add_v(x0, y0, z0)
+        b1 = self._add_v(x1, y0, z0)
+        b2 = self._add_v(x1, y1, z0)
+        b3 = self._add_v(x0, y1, z0)
+        t0 = self._add_v(x0, y0, z1)
+        t1 = self._add_v(x1, y0, z1)
+        t2 = self._add_v(x1, y1, z1)
+        t3 = self._add_v(x0, y1, z1)
+        for q in (
+            (b0, b3, b2, b1),  # -Z
+            (t0, t1, t2, t3),  # +Z
+            (b0, b1, t1, t0),  # -Y
+            (b1, b2, t2, t1),  # +X
+            (b2, b3, t3, t2),  # +Y
+            (b3, b0, t0, t3),  # -X
+        ):
+            self.faces.append([(v, uv) for v in q])
+
+    def add_tapered_prism_x(
+        self,
+        x0: float,
+        x1: float,
+        y0_half: float,
+        y1_half: float,
+        z0_lo: float,
+        z0_hi: float,
+        z1_lo: float,
+        z1_hi: float,
+        swatch_idx: int,
+    ) -> None:
+        """Frustum/nosecone tapering along +X from x0 to x1."""
+        uv = self.swatch_uv[swatch_idx]
+        a0 = self._add_v(x0, -y0_half, z0_lo)
+        a1 = self._add_v(x0, +y0_half, z0_lo)
+        a2 = self._add_v(x0, +y0_half, z0_hi)
+        a3 = self._add_v(x0, -y0_half, z0_hi)
+        b0 = self._add_v(x1, -y1_half, z1_lo)
+        b1 = self._add_v(x1, +y1_half, z1_lo)
+        b2 = self._add_v(x1, +y1_half, z1_hi)
+        b3 = self._add_v(x1, -y1_half, z1_hi)
+        for q in (
+            (a0, a3, a2, a1),  # rear -X
+            (b0, b1, b2, b3),  # front +X
+            (a0, b0, b3, a3),  # -Y side
+            (a1, a2, b2, b1),  # +Y side
+            (a3, b3, b2, a2),  # top +Z
+            (a0, a1, b1, b0),  # bottom -Z
+        ):
+            self.faces.append([(v, uv) for v in q])
+
+    def add_cylinder_y(
+        self,
+        cx: float,
+        cy: float,
+        cz: float,
+        radius: float,
+        width_y: float,
+        swatch_idx: int,
+        segments: int = 20,
+    ) -> None:
+        """Wheel/cylinder aligned along the Y axis."""
+        uv = self.swatch_uv[swatch_idx]
+        y0 = cy - 0.5 * width_y
+        y1 = cy + 0.5 * width_y
+        r0: list[int] = []
+        r1: list[int] = []
+        for i in range(segments):
+            ang = 2.0 * math.pi * i / segments
+            vx = cx + radius * math.cos(ang)
+            vz = cz + radius * math.sin(ang)
+            r0.append(self._add_v(vx, y0, vz))
+            r1.append(self._add_v(vx, y1, vz))
+        c0 = self._add_v(cx, y0, cz)
+        c1 = self._add_v(cx, y1, cz)
+        for i in range(segments):
+            j = (i + 1) % segments
+            self.faces.append([(r0[i], uv), (r0[j], uv), (r1[j], uv), (r1[i], uv)])
+            self.faces.append([(c0, uv), (r0[j], uv), (r0[i], uv)])
+            self.faces.append([(c1, uv), (r1[i], uv), (r1[j], uv)])
+
+    def add_cylinder_z(
+        self,
+        cx: float,
+        cy: float,
+        z0: float,
+        z1: float,
+        radius: float,
+        swatch_idx: int,
+        segments: int = 16,
+    ) -> None:
+        """Vertical cylinder aligned along Z (LiDAR puck, beacon, poles)."""
+        uv = self.swatch_uv[swatch_idx]
+        r0: list[int] = []
+        r1: list[int] = []
+        for i in range(segments):
+            ang = 2.0 * math.pi * i / segments
+            vx = cx + radius * math.cos(ang)
+            vy = cy + radius * math.sin(ang)
+            r0.append(self._add_v(vx, vy, z0))
+            r1.append(self._add_v(vx, vy, z1))
+        c0 = self._add_v(cx, cy, z0)
+        c1 = self._add_v(cx, cy, z1)
+        for i in range(segments):
+            j = (i + 1) % segments
+            self.faces.append([(r0[i], uv), (r0[j], uv), (r1[j], uv), (r1[i], uv)])
+            self.faces.append([(c0, uv), (r0[j], uv), (r0[i], uv)])
+            self.faces.append([(c1, uv), (r1[i], uv), (r1[j], uv)])
+
+    def write(self, out_dir: Path, comment: str) -> list[Path]:
+        from PIL import Image  # type: ignore[import-not-found]
+
+        tex_name = f"tex_{self.name}.png"
+        tex_p = out_dir / tex_name
+        n = max(1, len(self.swatches))
+        cell = 32
+        im = Image.new("RGB", (n * cell, cell))
+        px = im.load()
+        for i, rgb in enumerate(self.swatches):
+            for x in range(i * cell, (i + 1) * cell):
+                for y in range(cell):
+                    px[x, y] = rgb
+        im.save(tex_p)
+
+        lines = [
+            f"# {comment}",
+            f"# Units: meters, Z-up, single UV-swatch material",
+            f"mtllib {self.name}.mtl",
+            f"o {self.name}",
+        ]
+        for x, y, z in self.verts:
+            lines.append(f"v {x:.5f} {y:.5f} {z:.5f}")
+        for u, v in self.uvs:
+            lines.append(f"vt {u:.5f} {v:.5f}")
+        lines.append(f"usemtl mat_{self.name}")
+        for f in self.faces:
+            lines.append("f " + " ".join(f"{vi}/{ti}" for vi, ti in f))
+
+        mtl = "\n".join(
+            [
+                f"newmtl mat_{self.name}",
+                "Ka 0.15 0.15 0.15",
+                "Kd 1.00 1.00 1.00",
+                "Ks 0.30 0.30 0.30",
+                "Ns 48.0",
+                f"map_Kd {tex_name}",
+                "",
+            ]
+        )
+        obj_p = out_dir / f"{self.name}.obj"
+        mtl_p = out_dir / f"{self.name}.mtl"
+        obj_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        mtl_p.write_text(mtl, encoding="utf-8")
+        return [obj_p, mtl_p, tex_p]
+
+
+def _generate_formula_car(out_dir: Path) -> list[Path]:
+    """MIT Formula Student open-wheel electric driverless racecar (origin at rear axle z=0)."""
+    # Swatches: 0=carbon, 1=team_blue, 2=accent_cyan, 3=tire_rubber, 4=wheel_alloy, 5=wing_white, 6=assi_yellow, 7=lidar_dark
+    b = _AtlasObjBuilder(
+        "fsg_formula_car",
+        [
+            (32, 36, 42),    # 0 carbon monocoque / floor
+            (22, 92, 210),   # 1 Formula Student racing blue
+            (34, 211, 238),  # 2 cyan aero accent
+            (24, 24, 26),    # 3 slick tire rubber
+            (185, 192, 202), # 4 alloy wheel hub / suspension
+            (240, 244, 248), # 5 white aero endplates / stripe
+            (250, 204, 21),  # 6 ASSI yellow beacon
+            (16, 18, 22),    # 7 nose LiDAR housing
+        ],
+    )
+    # Undertray / carbon floor (z = 0.05..0.09)
+    b.add_box(-0.35, 1.55, -0.52, 0.52, 0.05, 0.09, 0)
+    # Main monocoque tub & cockpit walls
+    b.add_box(-0.28, 1.20, -0.28, 0.28, 0.09, 0.50, 1)
+    # Dark recessed cockpit opening & driver headrest
+    b.add_box(0.28, 0.96, -0.22, 0.22, 0.42, 0.53, 0)
+    b.add_box(0.18, 0.34, -0.14, 0.14, 0.50, 0.72, 0)
+    # Engine/accumulator cover behind main hoop tapering to rear
+    b.add_tapered_prism_x(-0.32, 0.25, 0.22, 0.27, 0.12, 0.46, 0.10, 0.64, 1)
+    # Tapered aerodynamic nosecone (x = 1.20 -> 2.26)
+    b.add_tapered_prism_x(1.20, 2.26, 0.28, 0.10, 0.10, 0.50, 0.12, 0.26, 1)
+    # Racing stripe down nosecone top
+    b.add_tapered_prism_x(1.22, 2.24, 0.06, 0.035, 0.495, 0.515, 0.255, 0.272, 5)
+    # Sidepods (left & right) with cyan top accents
+    for sign in (-1.0, 1.0):
+        y_in = sign * 0.28
+        y_out = sign * 0.56
+        y0, y1 = min(y_in, y_out), max(y_in, y_out)
+        b.add_box(0.05, 1.02, y0, y1, 0.09, 0.40, 1)
+        b.add_box(0.08, 0.98, y0 + 0.03, y1 - 0.03, 0.40, 0.43, 2)
+        # Sidepod radiator intake recess
+        b.add_box(1.00, 1.05, y0 + 0.03, y1 - 0.03, 0.13, 0.36, 0)
+
+    # Front wing main plane, upper flap, pylons, and endplates (x = 2.02..2.36)
+    b.add_box(2.04, 2.36, -0.68, 0.68, 0.06, 0.11, 0)
+    b.add_box(2.00, 2.18, -0.64, 0.64, 0.11, 0.16, 2)
+    for sign in (-1.0, 1.0):
+        ye = sign * 0.68
+        b.add_box(1.98, 2.38, min(ye, ye - sign * 0.03), max(ye, ye - sign * 0.03), 0.05, 0.24, 5)
+        yp = sign * 0.12
+        b.add_box(2.06, 2.20, min(yp, yp - sign * 0.02), max(yp, yp - sign * 0.02), 0.10, 0.22, 0)
+
+    # Rear wing dual planes, swan-neck supports, and endplates (x = -0.55..-0.12)
+    b.add_box(-0.52, -0.14, -0.60, 0.60, 0.84, 0.90, 0)
+    b.add_box(-0.56, -0.32, -0.60, 0.60, 0.98, 1.04, 2)
+    for sign in (-1.0, 1.0):
+        ye = sign * 0.61
+        b.add_box(-0.58, -0.10, min(ye, ye - sign * 0.03), max(ye, ye - sign * 0.03), 0.72, 1.15, 5)
+        yp = sign * 0.18
+        b.add_box(-0.34, -0.22, min(yp, yp - sign * 0.025), max(yp, yp - sign * 0.025), 0.42, 0.86, 0)
+
+    # Main roll hoop (x = 0.35, top at z = 1.10) + rear braces + stereo bar mount
+    for sign in (-1.0, 1.0):
+        yr = sign * 0.22
+        b.add_box(0.32, 0.38, min(yr, yr - sign * 0.04), max(yr, yr - sign * 0.04), 0.50, 1.08, 0)
+        b.add_tapered_prism_x(-0.15, 0.34, abs(yr), abs(yr), 0.46, 0.50, 0.96, 1.00, 0)
+    b.add_box(0.32, 0.38, -0.24, 0.24, 1.04, 1.10, 0)
+    # ASSI beacon on roll hoop
+    b.add_cylinder_z(0.35, 0.0, 1.10, 1.18, 0.035, 6, segments=12)
+
+    # Nosecone LiDAR puck at exact extrinsics (x=1.65, y=0.0, z=0.35)
+    b.add_cylinder_z(1.65, 0.0, 0.31, 0.41, 0.065, 7, segments=16)
+
+    # 4 exposed Hoosier slick tires (r=0.203 m, ground z=0.0) + alloy rims + suspension arms
+    for ax_x in (0.0, 1.55):
+        for sign in (-1.0, 1.0):
+            wy = sign * 0.61
+            b.add_cylinder_y(ax_x, wy, 0.203, 0.203, 0.20, 3, segments=20)
+            b.add_cylinder_y(ax_x, wy, 0.203, 0.115, 0.21, 4, segments=14)
+            # Upper & lower suspension wishbone struts
+            y_lo = min(sign * 0.24, sign * 0.54)
+            y_hi = max(sign * 0.24, sign * 0.54)
+            b.add_box(ax_x - 0.02, ax_x + 0.02, y_lo, y_hi, 0.14, 0.17, 4)
+            b.add_box(ax_x - 0.02, ax_x + 0.02, y_lo, y_hi, 0.26, 0.29, 4)
+
+    return b.write(out_dir, "MIT-licensed Formula Student open-wheel racecar (rear axle at 0,0,0)")
+
+
+def _generate_tire_barrier(out_dir: Path) -> list[Path]:
+    """Red/white TechPro Formula Student track safety barrier (2.0m x 0.5m x 0.85m)."""
+    b = _AtlasObjBuilder(
+        "fsg_tire_barrier",
+        [(215, 36, 36), (242, 244, 248), (34, 36, 40)],
+    )
+    # 4 alternating red/white safety segments across 2.0 m width along Y (thickness 0.5 m along X)
+    for i in range(4):
+        y0 = -1.0 + i * 0.5
+        y1 = y0 + 0.5
+        b.add_box(-0.25, 0.25, y0, y1, 0.0, 0.85, i % 2)
+    # Black rubber base lip
+    b.add_box(-0.28, 0.28, -1.02, 1.02, 0.0, 0.08, 2)
+    return b.write(out_dir, "MIT-licensed FSG TechPro red/white track safety barrier")
+
+
+def _generate_timing_gantry(out_dir: Path) -> list[Path]:
+    """Overhead FSG Start/Finish aluminum truss timing gantry (5.2m span, 2.3m clearance)."""
+    b = _AtlasObjBuilder(
+        "fsg_timing_gantry",
+        [(188, 196, 206), (22, 26, 32), (245, 248, 252), (22, 92, 210)],
+    )
+    # Left & right vertical aluminum truss towers (clear corridor width = 4.8 m)
+    for sign in (-1.0, 1.0):
+        yc = sign * 2.55
+        b.add_box(-0.18, 0.18, yc - 0.15, yc + 0.15, 0.0, 2.85, 0)
+        b.add_box(-0.30, 0.30, yc - 0.28, yc + 0.28, 0.0, 0.12, 1)
+    # Overhead banner beam (z = 2.30..2.85) with checkered/blue accents
+    b.add_box(-0.18, 0.18, -2.70, 2.70, 2.30, 2.85, 3)
+    for i in range(10):
+        y0 = -2.40 + i * 0.48
+        b.add_box(-0.19, 0.19, y0, y0 + 0.24, 2.40, 2.74, 2 if i % 2 == 0 else 1)
+    return b.write(out_dir, "MIT-licensed FSG Start/Finish overhead timing gantry")
+
+
+def _generate_pit_tent(out_dir: Path) -> list[Path]:
+    """Trackside Formula Student 3m x 3m paddock/timing canopy tent."""
+    b = _AtlasObjBuilder(
+        "fsg_pit_tent",
+        [(180, 186, 194), (242, 245, 250), (22, 92, 210)],
+    )
+    # 4 corner aluminum legs
+    for sx in (-1.45, 1.45):
+        for sy in (-1.45, 1.45):
+            b.add_box(sx - 0.04, sx + 0.04, sy - 0.04, sy + 0.04, 0.0, 2.05, 0)
+    # Valance skirt
+    b.add_box(-1.50, 1.50, -1.50, 1.50, 1.95, 2.22, 2)
+    # Stepped pitched canopy roof
+    b.add_box(-1.35, 1.35, -1.35, 1.35, 2.22, 2.42, 1)
+    b.add_box(-0.90, 0.90, -0.90, 0.90, 2.42, 2.58, 1)
+    b.add_box(-0.35, 0.35, -0.35, 0.35, 2.58, 2.68, 2)
+    return b.write(out_dir, "MIT-licensed FSG 3m x 3m paddock/timing canopy tent")
 
 
 if __name__ == "__main__":

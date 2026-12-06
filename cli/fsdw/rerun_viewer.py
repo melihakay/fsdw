@@ -71,8 +71,11 @@ def _find_track_yaml(track_name: str, run_dir: Path | None = None) -> dict[str, 
     return None
 
 
-def default_fsdw_blueprint(default_camera: str = "vehicle") -> Any:
-    """Standard Formula Student multi-panel Rerun Blueprint with switchable World & Vehicle 3D views."""
+def default_fsdw_blueprint(
+    default_camera: str = "vehicle",
+    camera_names: list[str] | None = None,
+) -> Any:
+    """Standard Formula Student multi-panel Rerun Blueprint with optional synced stereo camera views."""
     import rerun.blueprint as rrb
 
     vehicle_view = rrb.Spatial3DView(
@@ -91,15 +94,32 @@ def default_fsdw_blueprint(default_camera: str = "vehicle") -> Any:
         contents=["/world/**"],
     )
     active_tab = 0 if default_camera == "vehicle" else 1
+    tabs_3d = rrb.Tabs(
+        vehicle_view,
+        world_view,
+        active_tab=active_tab,
+        name="3D View",
+    )
+
+    if camera_names:
+        cam_views = [
+            rrb.Spatial2DView(
+                name=cname.replace("camera_front_", "Stereo ").title(),
+                origin=f"/sensors/{cname}",
+            )
+            for cname in camera_names
+        ]
+        left_panel: Any = rrb.Vertical(
+            tabs_3d,
+            rrb.Horizontal(*cam_views),
+            row_shares=[3, 2],
+        )
+    else:
+        left_panel = tabs_3d
 
     return rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Tabs(
-                vehicle_view,
-                world_view,
-                active_tab=active_tab,
-                name="3D View",
-            ),
+            left_panel,
             rrb.Vertical(
                 rrb.TimeSeriesView(name="Speed & Accel", origin="/telemetry/motion"),
                 rrb.TimeSeriesView(name="Steering & Yaw Rate", origin="/telemetry/lateral"),
@@ -199,6 +219,7 @@ class RerunRunLogger:
         rrd_path: Path | None = None,
         grpc_url: str | None = None,
         track_raw: dict[str, Any] | None = None,
+        camera_names: list[str] | None = None,
     ) -> None:
         import rerun as rr
 
@@ -208,7 +229,7 @@ class RerunRunLogger:
         self._gt_cones: list[dict[str, Any]] = []
 
         self._rec = rr.RecordingStream(application_id="fs_workbench", recording_id=run_id)
-        blueprint = default_fsdw_blueprint()
+        blueprint = default_fsdw_blueprint(camera_names=camera_names)
         if rrd_path is not None:
             self._rec.save(str(rrd_path), default_blueprint=blueprint)
         elif grpc_url is not None:
@@ -224,15 +245,42 @@ class RerunRunLogger:
         if track_raw:
             self.log_static_track(track_raw)
 
-        # Static Formula Student car chassis box in vehicle base_link frame (rear axle at origin)
+        # Formula Student open-wheel chassis geometry in base_link (rear axle at origin, z=0 ground)
         self._rec.log(
             "world/vehicle/chassis",
             rr.Boxes3D(
-                centers=[[0.90, 0.0, 0.42]],
-                half_sizes=[[1.45, 0.55, 0.28]],
-                colors=[[56, 189, 248]],
+                centers=[
+                    [0.48, 0.0, 0.30],    # monocoque tub
+                    [1.72, 0.0, 0.22],    # tapered nosecone
+                    [0.54, 0.42, 0.25],   # left sidepod
+                    [0.54, -0.42, 0.25],  # right sidepod
+                    [2.18, 0.0, 0.11],    # front wing
+                    [-0.36, 0.0, 0.92],   # rear wing
+                    [0.35, 0.0, 0.82],    # main roll hoop
+                    [1.65, 0.0, 0.36],    # nose LiDAR puck
+                ],
+                half_sizes=[
+                    [0.74, 0.28, 0.21],
+                    [0.52, 0.16, 0.11],
+                    [0.48, 0.14, 0.15],
+                    [0.48, 0.14, 0.15],
+                    [0.16, 0.68, 0.05],
+                    [0.20, 0.60, 0.12],
+                    [0.04, 0.24, 0.28],
+                    [0.065, 0.065, 0.05],
+                ],
+                colors=[
+                    [37, 99, 235],
+                    [56, 189, 248],
+                    [29, 78, 216],
+                    [29, 78, 216],
+                    [241, 245, 249],
+                    [241, 245, 249],
+                    [30, 41, 59],
+                    [250, 204, 21],
+                ],
                 fill_mode="solid",
-                labels=[run_id],
+                labels=[run_id, "", "", "", "", "", "", "lidar"],
             ),
             static=True,
         )
@@ -240,13 +288,13 @@ class RerunRunLogger:
             "world/vehicle/wheels",
             rr.Boxes3D(
                 centers=[
-                    [1.55, 0.62, 0.203],
-                    [1.55, -0.62, 0.203],
-                    [0.0, 0.62, 0.203],
-                    [0.0, -0.62, 0.203],
+                    [1.55, 0.61, 0.203],
+                    [1.55, -0.61, 0.203],
+                    [0.0, 0.61, 0.203],
+                    [0.0, -0.61, 0.203],
                 ],
-                half_sizes=[[0.203, 0.11, 0.203]] * 4,
-                colors=[[30, 41, 59]] * 4,
+                half_sizes=[[0.203, 0.105, 0.203]] * 4,
+                colors=[[24, 24, 28]] * 4,
                 fill_mode="solid",
             ),
             static=True,
@@ -369,6 +417,16 @@ class RerunRunLogger:
         rr = self._rr
         self._rec.log("telemetry/imu/ax", rr.Scalars(float(p.get("ax", 0.0))))
         self._rec.log("telemetry/imu/ay", rr.Scalars(float(p.get("ay", 0.0))))
+
+    def log_camera_jpeg(self, camera_name: str, jpeg_bytes: bytes) -> None:
+        """Log a synchronized compressed JPEG camera frame under ``sensors/<camera_name>``."""
+        if not jpeg_bytes:
+            return
+        rr = self._rr
+        self._rec.log(
+            f"sensors/{camera_name}",
+            rr.EncodedImage(contents=jpeg_bytes, media_type="image/jpeg"),
+        )
 
     def log_lidar_points(
         self,
@@ -496,7 +554,17 @@ def export_run_to_rrd(run_dir: Path, out_rrd: Path | None = None) -> Path:
     by_topic = reader.read_by_topic(log_time_order=True)
     track_raw = _find_track_yaml(track_name, run_dir=run_dir)
 
-    logger = RerunRunLogger(run_id=run_id, rrd_path=rrd_path, track_raw=track_raw)
+    cam_topics = sorted(
+        t for t in by_topic if t.startswith("/fsdw/sensors/camera_") and t.endswith("/image_compressed")
+    )
+    cam_names = [t.split("/")[3] for t in cam_topics]
+
+    logger = RerunRunLogger(
+        run_id=run_id,
+        rrd_path=rrd_path,
+        track_raw=track_raw,
+        camera_names=cam_names or None,
+    )
 
     # Primary odometry: ground truth for sim runs, estimation odometry for real/vehicle runs
     gt_odom = by_topic.get("/fsdw/ground_truth/odometry", [])
@@ -541,6 +609,17 @@ def export_run_to_rrd(run_dir: Path, out_rrd: Path | None = None) -> Path:
         if pts:
             frame = str(p.get("frame", "lidar_link"))
             logger.log_lidar_points(pts, frame=frame)
+
+    if cam_topics:
+        import base64
+
+        for cam_topic, cname in zip(cam_topics, cam_names):
+            for t_ns, p in by_topic.get(cam_topic, []):
+                b64 = p.get("data_b64")
+                if not b64:
+                    continue
+                logger.set_time(t_ns * 1e-9)
+                logger.log_camera_jpeg(cname, base64.b64decode(b64))
 
     gt_snapshots = by_topic.get("/fsdw/ground_truth/cones", [])
     gt_idx = 0

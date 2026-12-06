@@ -118,6 +118,11 @@ StepOutput Orchestrator::step(const std::optional<ControlCommand>& stack_cmd) {
   lidar_.begin_scan(sim_time_);
   for (int i = 0; i < substeps; ++i) {
     last_delayed = apply_actuation_delays(raw_cmd);
+    if (race_.summary().ebs_state == EbsState::Activated) {
+      last_delayed.acceleration = -12.0;
+      last_delayed.drive_torque = 0.0;
+      last_delayed.brake = 1.0;
+    }
     const auto& x = vehicle_->step(last_delayed, cfg_.dynamics_dt_s);
     race_.update(x, cfg_.dynamics_dt_s, ranked);
     sensors_.update_substep(x, cfg_.dynamics_dt_s);
