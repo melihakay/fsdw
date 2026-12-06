@@ -577,15 +577,48 @@ class CarlaLockstepBridge:
         self._cameras: list[tuple[CameraSpec, Any, queue.Queue[Any]]] = []
 
     def _spawn_runtime_asphalt_pad(self) -> bool:
-        """Spawn a flat tarmac pad + surrounding grass apron at z=0 in EmptyMap via UE 5.8 RPC."""
+        """Spawn seamless dark tarmac pad + grass apron at z=origin_z in EmptyMap.
+
+        Prefers packaged textured ``static.prop.fsg_asphalt_pad`` & ``static.prop.fsg_grass_apron``
+        from FsdwAssets (eliminating UE5's checkerboard WorldGridMaterial), falling back to
+        ``world.spawn_custom_mesh`` when FsdwAssets 0.3.0+ is not installed.
+        """
+        cx, cy = float(self.cfg.origin_x), float(self.cfg.origin_y)
+        z_road = float(self.cfg.origin_z)
+        z_grass = z_road - 0.03
+        try:
+            road_bp = self._bp_lib.find("static.prop.fsg_asphalt_pad")
+            road_actor = self.world.try_spawn_actor(
+                road_bp, _to_carla_transform(self._carla, CarlaPose(x=cx, y=cy, z=z_road))
+            )
+            if road_actor is not None:
+                try:
+                    road_actor.set_simulate_physics(False)
+                except Exception:
+                    pass
+                self._clutter_actors.append(road_actor)
+                try:
+                    grass_bp = self._bp_lib.find("static.prop.fsg_grass_apron")
+                    grass_actor = self.world.try_spawn_actor(
+                        grass_bp, _to_carla_transform(self._carla, CarlaPose(x=cx, y=cy, z=z_grass))
+                    )
+                    if grass_actor is not None:
+                        try:
+                            grass_actor.set_simulate_physics(False)
+                        except Exception:
+                            pass
+                        self._clutter_actors.append(grass_actor)
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            pass
+
         spawn_fn = getattr(self.world, "spawn_custom_mesh", None)
         if spawn_fn is None:
             return False
         half_road = 0.5 * float(self.cfg.asphalt_pad_size_m)
         half_grass = half_road + 250.0
-        z_road = float(self.cfg.origin_z)
-        z_grass = z_road - 0.03
-        cx, cy = float(self.cfg.origin_x), float(self.cfg.origin_y)
 
         # Flat asphalt quad at exact z = origin_z (matches _fsdw_core ground z=0.0)
         road_verts = [

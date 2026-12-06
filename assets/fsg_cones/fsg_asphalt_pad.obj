@@ -1,4 +1,4 @@
-# MIT-licensed FSG flat asphalt pad (400m x 400m at z=0.0)
+# MIT-licensed FSG flat ground surface (400m x 400m at z=0.0)
 mtllib fsg_asphalt_pad.mtl
 o fsg_asphalt_pad
 v -200.00 -200.00 0.00000
@@ -6,9 +6,9 @@ v 200.00 -200.00 0.00000
 v 200.00 200.00 0.00000
 v -200.00 200.00 0.00000
 vt 0.0 0.0
-vt 80.0 0.0
-vt 80.0 80.0
-vt 0.0 80.0
+vt 40.0 0.0
+vt 40.0 40.0
+vt 0.0 40.0
 vn 0.0 0.0 1.0
-usemtl mat_fsg_asphalt
+usemtl mat_fsg_asphalt_pad
 f 1/1/1 2/2/1 3/3/1 4/4/1

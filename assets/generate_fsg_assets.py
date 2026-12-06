@@ -58,18 +58,80 @@ def _write_cone_texture(
     im.save(path)
 
 
-def _write_asphalt_texture(path: Path, size: int = 512, seed: int = 42) -> None:
-    """Generate a subtle procedural dark-grey asphalt grain texture."""
+def _write_seamless_noise_texture(
+    path: Path,
+    base_rgb: tuple[int, int, int],
+    macro_amp: tuple[int, int, int],
+    micro_amp: tuple[int, int, int],
+    size: int = 512,
+    seed: int = 42,
+) -> None:
+    """Generate a tileable multi-scale procedural surface texture with zero visible grid seams."""
     from PIL import Image  # type: ignore[import-not-found]
 
     rng = random.Random(seed)
+    # Coarse periodic grid (16x16) for smooth organic weathering patches
+    g = 16
+    coarse = [[rng.uniform(-1.0, 1.0) for _ in range(g)] for _ in range(g)]
+
+    def _sample_coarse(u: float, v: float) -> float:
+        x = u * g
+        y = v * g
+        ix = int(math.floor(x)) % g
+        iy = int(math.floor(y)) % g
+        fx = x - math.floor(x)
+        fy = y - math.floor(y)
+        # Smoothstep interpolation
+        sx = fx * fx * (3.0 - 2.0 * fx)
+        sy = fy * fy * (3.0 - 2.0 * fy)
+        ix1 = (ix + 1) % g
+        iy1 = (iy + 1) % g
+        v00 = coarse[iy][ix]
+        v10 = coarse[iy][ix1]
+        v01 = coarse[iy1][ix]
+        v11 = coarse[iy1][ix1]
+        return (v00 * (1.0 - sx) + v10 * sx) * (1.0 - sy) + (v01 * (1.0 - sx) + v11 * sx) * sy
+
     im = Image.new("RGB", (size, size))
     px = im.load()
+    br, bg, bb = base_rgb
+    mr, mg, mb = macro_amp
+    fr, fg, fb = micro_amp
     for y in range(size):
+        v = y / size
         for x in range(size):
-            g = 58 + rng.randint(-12, 12)
-            px[x, y] = (g, g + 1, g + 3)
+            u = x / size
+            m = _sample_coarse(u, v) + 0.45 * _sample_coarse((u * 2.0) % 1.0, (v * 2.0) % 1.0)
+            n = rng.uniform(-1.0, 1.0)
+            r = max(0, min(255, int(br + mr * m + fr * n)))
+            gr = max(0, min(255, int(bg + mg * m + fg * n)))
+            b = max(0, min(255, int(bb + mb * m + fb * n)))
+            px[x, y] = (r, gr, b)
     im.save(path)
+
+
+def _write_asphalt_texture(path: Path, size: int = 512, seed: int = 42) -> None:
+    """Generate a seamless dark-grey Formula Student airfield asphalt grain texture."""
+    _write_seamless_noise_texture(
+        path,
+        base_rgb=(54, 56, 60),
+        macro_amp=(8, 8, 8),
+        micro_amp=(9, 9, 10),
+        size=size,
+        seed=seed,
+    )
+
+
+def _write_grass_texture(path: Path, size: int = 512, seed: int = 99) -> None:
+    """Generate a seamless muted airfield grass apron texture."""
+    _write_seamless_noise_texture(
+        path,
+        base_rgb=(64, 92, 52),
+        macro_amp=(10, 14, 8),
+        micro_amp=(7, 10, 6),
+        size=size,
+        seed=seed,
+    )
 
 
 def _generate_cone_obj(
@@ -190,13 +252,19 @@ def _generate_cone_obj(
     return "\n".join(lines) + "\n", mtl
 
 
-def _generate_asphalt_pad_obj(size_m: float = 400.0, tiles: int = 80, tex_name: str = "tex_asphalt.png") -> tuple[str, str]:
+def _generate_ground_pad_obj(
+    name: str,
+    *,
+    size_m: float = 400.0,
+    tiles: float = 40.0,
+    tex_name: str = "tex_asphalt.png",
+) -> tuple[str, str]:
     hs = 0.5 * size_m
     obj = "\n".join(
         [
-            "# MIT-licensed FSG flat asphalt pad (400m x 400m at z=0.0)",
-            "mtllib fsg_asphalt_pad.mtl",
-            "o fsg_asphalt_pad",
+            f"# MIT-licensed FSG flat ground surface ({size_m:.0f}m x {size_m:.0f}m at z=0.0)",
+            f"mtllib {name}.mtl",
+            f"o {name}",
             f"v {-hs:.2f} {-hs:.2f} 0.00000",
             f"v {hs:.2f} {-hs:.2f} 0.00000",
             f"v {hs:.2f} {hs:.2f} 0.00000",
@@ -206,18 +274,18 @@ def _generate_asphalt_pad_obj(size_m: float = 400.0, tiles: int = 80, tex_name: 
             f"vt {tiles:.1f} {tiles:.1f}",
             f"vt 0.0 {tiles:.1f}",
             "vn 0.0 0.0 1.0",
-            "usemtl mat_fsg_asphalt",
+            f"usemtl mat_{name}",
             "f 1/1/1 2/2/1 3/3/1 4/4/1",
             "",
         ]
     )
     mtl = "\n".join(
         [
-            "newmtl mat_fsg_asphalt",
-            "Ka 0.10 0.10 0.10",
-            "Kd 0.85 0.85 0.85",
+            f"newmtl mat_{name}",
+            "Ka 0.12 0.12 0.12",
+            "Kd 0.90 0.90 0.90",
             "Ks 0.05 0.05 0.05",
-            "Ns 8.0",
+            "Ns 6.0",
             f"map_Kd {tex_name}",
             "",
         ]
@@ -297,10 +365,17 @@ def generate_all(out_dir: Path = OUT_DIR) -> list[Path]:
 
     asp_tex = out_dir / "tex_asphalt.png"
     _write_asphalt_texture(asp_tex)
-    asp_obj, asp_mtl = _generate_asphalt_pad_obj()
+    asp_obj, asp_mtl = _generate_ground_pad_obj("fsg_asphalt_pad", size_m=400.0, tiles=40.0, tex_name="tex_asphalt.png")
     (out_dir / "fsg_asphalt_pad.obj").write_text(asp_obj, encoding="utf-8")
     (out_dir / "fsg_asphalt_pad.mtl").write_text(asp_mtl, encoding="utf-8")
     written.extend([out_dir / "fsg_asphalt_pad.obj", out_dir / "fsg_asphalt_pad.mtl", asp_tex])
+
+    grass_tex = out_dir / "tex_grass.png"
+    _write_grass_texture(grass_tex)
+    grass_obj, grass_mtl = _generate_ground_pad_obj("fsg_grass_apron", size_m=900.0, tiles=75.0, tex_name="tex_grass.png")
+    (out_dir / "fsg_grass_apron.obj").write_text(grass_obj, encoding="utf-8")
+    (out_dir / "fsg_grass_apron.mtl").write_text(grass_mtl, encoding="utf-8")
+    written.extend([out_dir / "fsg_grass_apron.obj", out_dir / "fsg_grass_apron.mtl", grass_tex])
 
     # ── FsdwAssets 0.2.0: MIT-licensed FS open-wheel car + trackside props ──
     written.extend(_generate_formula_car(out_dir))
@@ -418,9 +493,10 @@ class _AtlasObjBuilder:
         c1 = self._add_v(cx, y1, cz)
         for i in range(segments):
             j = (i + 1) % segments
-            self.faces.append([(r0[i], uv), (r0[j], uv), (r1[j], uv), (r1[i], uv)])
-            self.faces.append([(c0, uv), (r0[j], uv), (r0[i], uv)])
-            self.faces.append([(c1, uv), (r1[i], uv), (r1[j], uv)])
+            # Outward-facing tread + outward -Y and +Y endcaps
+            self.faces.append([(r0[i], uv), (r1[i], uv), (r1[j], uv), (r0[j], uv)])
+            self.faces.append([(c0, uv), (r0[i], uv), (r0[j], uv)])
+            self.faces.append([(c1, uv), (r1[j], uv), (r1[i], uv)])
 
     def add_cylinder_z(
         self,
@@ -446,9 +522,10 @@ class _AtlasObjBuilder:
         c1 = self._add_v(cx, cy, z1)
         for i in range(segments):
             j = (i + 1) % segments
-            self.faces.append([(r0[i], uv), (r0[j], uv), (r1[j], uv), (r1[i], uv)])
-            self.faces.append([(c0, uv), (r0[j], uv), (r0[i], uv)])
-            self.faces.append([(c1, uv), (r1[i], uv), (r1[j], uv)])
+            # Outward-facing tread + outward -Y and +Y endcaps
+            self.faces.append([(r0[i], uv), (r1[i], uv), (r1[j], uv), (r0[j], uv)])
+            self.faces.append([(c0, uv), (r0[i], uv), (r0[j], uv)])
+            self.faces.append([(c1, uv), (r1[j], uv), (r1[i], uv)])
 
     def write(self, out_dir: Path, comment: str) -> list[Path]:
         from PIL import Image  # type: ignore[import-not-found]

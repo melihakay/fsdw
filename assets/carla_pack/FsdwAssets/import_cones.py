@@ -24,6 +24,8 @@ CONES = [
     "fsg_tire_barrier",
     "fsg_timing_gantry",
     "fsg_pit_tent",
+    "fsg_asphalt_pad",
+    "fsg_grass_apron",
 ]
 
 result = {"imported": {}, "errors": []}

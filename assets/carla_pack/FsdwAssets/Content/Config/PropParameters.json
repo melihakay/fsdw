@@ -7,6 +7,8 @@
     {"Name": "fsg_formula_car",       "Mesh": "/FsdwAssets/Static/Static/fsg_formula_car.fsg_formula_car",             "Size": "Big"},
     {"Name": "fsg_tire_barrier",      "Mesh": "/FsdwAssets/Static/Static/fsg_tire_barrier.fsg_tire_barrier",           "Size": "Medium"},
     {"Name": "fsg_timing_gantry",     "Mesh": "/FsdwAssets/Static/Static/fsg_timing_gantry.fsg_timing_gantry",         "Size": "Huge"},
-    {"Name": "fsg_pit_tent",          "Mesh": "/FsdwAssets/Static/Static/fsg_pit_tent.fsg_pit_tent",                   "Size": "Big"}
+    {"Name": "fsg_pit_tent",          "Mesh": "/FsdwAssets/Static/Static/fsg_pit_tent.fsg_pit_tent",                   "Size": "Big"},
+    {"Name": "fsg_asphalt_pad",       "Mesh": "/FsdwAssets/Static/Static/fsg_asphalt_pad.fsg_asphalt_pad",             "Size": "Huge"},
+    {"Name": "fsg_grass_apron",       "Mesh": "/FsdwAssets/Static/Static/fsg_grass_apron.fsg_grass_apron",             "Size": "Huge"}
   ]
 }

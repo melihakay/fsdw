@@ -1,9 +1,9 @@
 {
   "FileVersion": 3,
-  "Version": 2,
-  "VersionName": "0.2.0",
+  "Version": 3,
+  "VersionName": "0.3.0",
   "FriendlyName": "FsdwAssets",
-  "Description": "MIT-licensed FSG-2026 Formula Student cones, open-wheel racecar, and trackside props",
+  "Description": "MIT-licensed FSG-2026 Formula Student cones, open-wheel racecar, seamless tarmac/grass ground, and trackside props",
   "Category": "CARLA Content Packs",
   "CreatedBy": "",
   "CreatedByURL": "",
