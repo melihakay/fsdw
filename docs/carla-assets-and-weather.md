@@ -67,7 +67,8 @@ Benchmarked on `celebi` (NVIDIA RTX 3060 12 GB VRAM, 15 GiB RAM, Fedora 44, `-Re
 | CARLA UE 5.8 (`-quality-level=Epic`) | `1280×720` stereo | `546.9 ms` | `1.83 FPS` | `100%` | `11,714 MiB` | Hits 12 GB VRAM ceiling → PCIe thrashing & OOM risk if desktop uses >500 MiB |
 | CARLA UE 5.8 (`-quality-level=High`) | `1280×720` stereo | `202.3 ms` | `4.94 FPS` | `100%` | `11,146 MiB` | 2.7× faster than `Epic`, still near 12 GB ceiling |
 | CARLA UE 5.8 (`-quality-level=Low`) | `1280×720` stereo | `213.3 ms` | `4.69 FPS` | `99%` | `8,089 MiB` | **3.6 GB VRAM saved**, 2.6× faster than `Epic`, zero OOM |
-| **CARLA UE 5.8 (`-quality-level=Low`)** *(Recommended Default)* | **`640×480` stereo** | **`72.2 ms`** | **`13.85 FPS`** | — | **~`7–8 GiB`** | Full 497 m (`906` ticks / `1,812` frames, `908` actors) completed in `65.4 s` |
+| CARLA UE 5.8 (`-quality-level=Low`) | `640×480` stereo | `72.2 ms` | `13.85 FPS` | — | ~`7–8 GiB` | Full 497 m (`906` ticks / `1,812` frames, `908` actors) dry lap in `65.4 s` |
+| **CARLA UE 5.8 (`-quality-level=High`)** *(Recommended Sweet Spot)* | **`640×480` stereo** | **`95.8 ms`** | **`10.44 FPS`** | — | **`7,642 MiB`** | **Full 497 m `LightRainCloudy` (`1,027` ticks / `2,054` frames) with crisp puddle reflections & 4.6 GB VRAM headroom** |
 
 ### Key Bottleneck Findings & Operational Best Practices
 1. **Primary FPS Bottleneck (>95% of tick time):** UE 5.8 rendering **two full deferred `SceneCapture2D` passes per lockstep tick** is strictly GPU-bound on the RTX 3060 (~`100 ms` per `1280×720` camera vs ~`30 ms` per `640×480` camera). Moving from `1280×720` (921K px/cam) to `640×480` (307K px/cam, 3× fewer pixels) lifts full-venue stereo throughput from **`4.7 FPS` → `13.85 FPS`** while keeping a tall 4:3 FOV that clearly frames both front wheels, cones, and skyline.
