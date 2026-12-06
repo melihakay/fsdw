@@ -1,9 +1,9 @@
 {
   "FileVersion": 3,
-  "Version": 4,
-  "VersionName": "0.4.0",
+  "Version": 5,
+  "VersionName": "0.5.0",
   "FriendlyName": "FsdwAssets",
-  "Description": "MIT-licensed FSG-2026 Formula Student cones, open-wheel racecar, weather-reactive wet tarmac/grass, and trackside props",
+  "Description": "MIT-licensed FSG-2026 Formula Student cones, PBR purple/orange open-wheel racecar, weather-reactive tarmac/grass, and trackside props",
   "Category": "CARLA Content Packs",
   "CreatedBy": "",
   "CreatedByURL": "",

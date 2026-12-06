@@ -35,9 +35,86 @@ WEATHER_MATERIAL_OVERRIDES = {
     "fsg_grass_apron": "/Game/Carla/Static/GenericMaterials/Ground/MI_Grass_Park.MI_Grass_Park",
 }
 
+def _build_formula_car_pbr_material(src_dir, dest_path, errors):
+    """Import Albedo, Normal, and ORM textures and wire a true UE 5.8 PBR Material."""
+    tex_specs = [
+        ("tex_fsg_formula_car_albedo", "tex_fsg_formula_car_albedo.png", True, False),
+        ("tex_fsg_formula_car_normal", "tex_fsg_formula_car_normal.png", False, True),
+        ("tex_fsg_formula_car_orm", "tex_fsg_formula_car_orm.png", False, False),
+    ]
+    tasks = []
+    for asset_name, fname, _srgb, _is_norm in tex_specs:
+        fpath = os.path.join(src_dir, fname)
+        if not os.path.exists(fpath):
+            errors.append(f"Missing PBR texture: {fpath}")
+            return None
+        t = unreal.AssetImportTask()
+        t.filename = fpath
+        t.destination_path = dest_path
+        t.destination_name = asset_name
+        t.automated = True
+        t.replace_existing = True
+        t.save = True
+        tasks.append(t)
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks(tasks)
+
+    loaded = {}
+    for (asset_name, _fname, srgb, is_norm), t in zip(tex_specs, tasks):
+        tex = unreal.load_object(None, f"{dest_path}/{asset_name}.{asset_name}")
+        if tex is None and t.imported_object_paths:
+            tex = unreal.load_object(None, str(t.imported_object_paths[0]))
+        if tex is None:
+            errors.append(f"Failed to load imported PBR texture: {asset_name}")
+            return None
+        tex.set_editor_property("srgb", srgb)
+        if is_norm:
+            tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+        else:
+            tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_DEFAULT)
+        unreal.EditorAssetLibrary.save_loaded_asset(tex)
+        loaded[asset_name] = tex
+
+    mat_name = "M_FsgFormulaCarPBR"
+    mat_full = f"{dest_path}/{mat_name}"
+    if unreal.EditorAssetLibrary.does_asset_exist(mat_full):
+        unreal.EditorAssetLibrary.delete_asset(mat_full)
+    asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
+    mat = asset_tools.create_asset(mat_name, dest_path, unreal.Material, unreal.MaterialFactoryNew())
+    if mat is None:
+        errors.append("Failed to create M_FsgFormulaCarPBR")
+        return None
+
+    mel = unreal.MaterialEditingLibrary
+
+    # Albedo -> BaseColor
+    n_alb = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -420, -240)
+    n_alb.texture = loaded["tex_fsg_formula_car_albedo"]
+    n_alb.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_COLOR
+    mel.connect_material_property(n_alb, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+
+    # Normal -> Normal
+    n_nrm = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -420, 40)
+    n_nrm.texture = loaded["tex_fsg_formula_car_normal"]
+    n_nrm.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
+    mel.connect_material_property(n_nrm, "RGB", unreal.MaterialProperty.MP_NORMAL)
+
+    # ORM (R=AO, G=Roughness, B=Metallic)
+    n_orm = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -420, 320)
+    n_orm.texture = loaded["tex_fsg_formula_car_orm"]
+    n_orm.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR
+    mel.connect_material_property(n_orm, "R", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    mel.connect_material_property(n_orm, "G", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(n_orm, "B", unreal.MaterialProperty.MP_METALLIC)
+
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat)
+    return mat
+
+
 result = {"imported": {}, "errors": []}
 try:
     unreal.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous(["/FsdwAssets"], True)
+    formula_car_pbr_mat = _build_formula_car_pbr_material(SRC_DIR, DEST, result["errors"])
     tasks = []
     for name in CONES:
         t = unreal.AssetImportTask()
@@ -60,6 +137,8 @@ try:
         if mesh is None:
             result["errors"].append(f"{name}: no StaticMesh among {paths}")
             continue
+        if name == "fsg_formula_car" and formula_car_pbr_mat is not None:
+            mesh.set_material(0, formula_car_pbr_mat)
         mat_override_path = WEATHER_MATERIAL_OVERRIDES.get(name)
         if mat_override_path:
             mat_asset = unreal.load_object(None, mat_override_path)

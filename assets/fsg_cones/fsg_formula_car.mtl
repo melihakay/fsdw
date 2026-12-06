@@ -1,6 +1,7 @@
 newmtl mat_fsg_formula_car
-Ka 0.15 0.15 0.15
+Ka 0.12 0.12 0.12
 Kd 1.00 1.00 1.00
-Ks 0.30 0.30 0.30
-Ns 48.0
-map_Kd tex_fsg_formula_car.png
+Ks 0.45 0.45 0.45
+Ns 64.0
+map_Kd tex_fsg_formula_car_albedo.png
+bump tex_fsg_formula_car_normal.png

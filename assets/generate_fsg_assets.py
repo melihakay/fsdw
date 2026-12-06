@@ -377,8 +377,10 @@ def generate_all(out_dir: Path = OUT_DIR) -> list[Path]:
     (out_dir / "fsg_grass_apron.mtl").write_text(grass_mtl, encoding="utf-8")
     written.extend([out_dir / "fsg_grass_apron.obj", out_dir / "fsg_grass_apron.mtl", grass_tex])
 
-    # ── FsdwAssets 0.2.0: MIT-licensed FS open-wheel car + trackside props ──
-    written.extend(_generate_formula_car(out_dir))
+    # ── FsdwAssets 0.5.0: MIT-licensed purple/orange PBR FS car + trackside props ──
+    from generate_fs_car import generate_formula_car
+
+    written.extend(generate_formula_car(out_dir))
     written.extend(_generate_tire_barrier(out_dir))
     written.extend(_generate_timing_gantry(out_dir))
     written.extend(_generate_pit_tent(out_dir))

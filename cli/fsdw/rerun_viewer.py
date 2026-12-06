@@ -270,14 +270,14 @@ class RerunRunLogger:
                     [0.065, 0.065, 0.05],
                 ],
                 colors=[
-                    [37, 99, 235],
-                    [56, 189, 248],
-                    [29, 78, 216],
-                    [29, 78, 216],
-                    [241, 245, 249],
-                    [241, 245, 249],
-                    [30, 41, 59],
-                    [250, 204, 21],
+                    [109, 40, 217],   # royal purple monocoque
+                    [249, 115, 22],   # racing orange nosecone stripe
+                    [91, 33, 182],    # purple left sidepod
+                    [91, 33, 182],    # purple right sidepod
+                    [249, 115, 22],   # orange front wing
+                    [249, 115, 22],   # orange rear wing
+                    [30, 32, 38],     # carbon roll hoop
+                    [250, 204, 21],   # nose LiDAR
                 ],
                 fill_mode="solid",
                 labels=[run_id, "", "", "", "", "", "", "lidar"],
