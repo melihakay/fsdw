@@ -186,6 +186,15 @@ VehicleDynamicsState SingleTrackMFModel::step(const ControlCommand& cmd, double 
 std::unique_ptr<IVehicleModel> create_vehicle_model(
     const std::string& backend,
     const VehicleParams& params) {
+  if (backend == "chrono-vehicle") {
+#ifdef FSDW_ENABLE_CHRONO
+    return create_chrono_vehicle_model(params);
+#else
+    throw std::invalid_argument(
+        "Dynamics backend 'chrono-vehicle' is not enabled in this build. "
+        "Run third_party/fetch_chrono.sh and rebuild core with Project Chrono.");
+#endif
+  }
   if (backend == "open-car-dynamics") {
 #ifdef FSDW_ENABLE_OCD
     return create_ocd_vehicle_model(params);
@@ -197,6 +206,17 @@ std::unique_ptr<IVehicleModel> create_vehicle_model(
     return std::make_unique<SingleTrackMFModel>(params);
   }
   throw std::invalid_argument("Unsupported dynamics backend: " + backend);
+}
+
+std::vector<std::string> available_dynamics_backends() {
+  std::vector<std::string> out{"single-track-mf"};
+#ifdef FSDW_ENABLE_OCD
+  out.push_back("open-car-dynamics");
+#endif
+#ifdef FSDW_ENABLE_CHRONO
+  out.push_back("chrono-vehicle");
+#endif
+  return out;
 }
 
 }  // namespace fsdw

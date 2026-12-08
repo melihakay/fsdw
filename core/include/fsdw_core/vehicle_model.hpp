@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace fsdw {
 
@@ -78,8 +79,14 @@ std::unique_ptr<IVehicleModel> create_vehicle_model(
     const std::string& backend,
     const VehicleParams& params);
 
+std::vector<std::string> available_dynamics_backends();
+
 #ifdef FSDW_ENABLE_OCD
 std::unique_ptr<IVehicleModel> create_ocd_vehicle_model(const VehicleParams& params);
+#endif
+
+#ifdef FSDW_ENABLE_CHRONO
+std::unique_ptr<IVehicleModel> create_chrono_vehicle_model(const VehicleParams& params);
 #endif
 
 }  // namespace fsdw

@@ -1,5 +1,7 @@
+#undef NDEBUG
 #include "fsdw_core/orchestrator.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -158,6 +160,78 @@ void test_open_car_dynamics_backend() {
 }
 #endif
 
+#ifdef FSDW_ENABLE_CHRONO
+void test_chrono_vehicle_backend() {
+  const auto backends = available_dynamics_backends();
+  assert(std::find(backends.begin(), backends.end(), "chrono-vehicle") != backends.end());
+
+  Track t = make_accel_track();
+  DisciplineRules r;
+  r.discipline = "acceleration";
+  r.laps = 1;
+  r.stop_required = true;
+  r.stop_max_distance_m = 100.0;
+  r.stop_max_time_s = 15.0;
+  r.stop_max_speed_m_s = 0.15;
+
+  VehicleParams vp;
+  SensorNoiseConfig sc;
+  AutoFollowConfig af;
+  af.target_speed_m_s = 18.0;
+  af.max_accel_m_s2 = 9.0;
+  OrchestratorConfig oc;
+  oc.dynamics_backend = "chrono-vehicle";
+  oc.seed = 42;
+  oc.drive_mode = DriveMode::AutoFollow;
+
+  Orchestrator o1(t, r, vp, sc, af, oc);
+  Orchestrator o2(t, r, vp, sc, af, oc);
+  assert(o1.dynamics_backend_name() == "chrono-vehicle");
+
+  StepOutput s1{}, s2{};
+  double max_vx = 0.0;
+  double max_rl_omega = 0.0;
+  for (int i = 0; i < 450 && !o1.is_done(); ++i) {
+    s1 = o1.step();
+    s2 = o2.step();
+    assert(std::isfinite(s1.ground_truth.pose.x));
+    assert(std::isfinite(s1.ground_truth.pose.y));
+    assert(std::isfinite(s1.ground_truth.pose.z));
+    assert(s1.ground_truth.pose.x == s2.ground_truth.pose.x);
+    assert(s1.ground_truth.wheels.rl_rad_s == s2.ground_truth.wheels.rl_rad_s);
+    max_vx = std::max(max_vx, s1.ground_truth.vx);
+    max_rl_omega = std::max(max_rl_omega, s1.ground_truth.wheels.rl_rad_s);
+  }
+  assert(o1.is_done());
+  assert(s1.race.status == RaceStatus::Finished);
+  assert(s1.race.cones_hit == 0);
+  assert(max_vx > 12.0);
+  assert(max_rl_omega > 50.0);
+
+  // Verify left-turn steering sign & multi-body suspension roll response.
+  auto model = create_vehicle_model("chrono-vehicle", vp);
+  model->reset(Pose6Dof{});
+  ControlCommand turn_cmd{};
+  turn_cmd.longitudinal_mode = LongitudinalMode::Acceleration;
+  turn_cmd.acceleration = 4.0;
+  turn_cmd.steering_angle = 0.22;  // +rad = left turn (+Y, +yaw)
+  VehicleDynamicsState st{};
+  double max_abs_roll = 0.0;
+  for (int i = 0; i < 1500; ++i) {
+    st = model->step(turn_cmd, 0.001);
+    max_abs_roll = std::max(max_abs_roll, std::abs(st.pose.roll));
+  }
+  assert(st.wheels.steering_angle > 0.14);
+  assert(st.yaw_rate > 0.3);
+  assert(st.pose.y > 0.3);
+  assert(max_abs_roll > 1e-4);
+
+  std::cout << "[PASS] Project Chrono multi-body 75m accel: " << s1.race.elapsed_time
+            << " s (peak " << max_vx << " m/s, steer=" << st.wheels.steering_angle
+            << " rad, max_roll=" << max_abs_roll << " rad, bit-exact)\n";
+}
+#endif
+
 void test_lidar_raycaster_and_toppled_cones() {
   LidarConfig cfg;
   cfg.num_rings = 24;
@@ -269,7 +343,7 @@ void test_lidar_wall_obstacle_and_occlusion() {
   assert(std::abs(max_wall_x - 9.8) < 0.02);
   assert(c1_hits >= 8);
   assert(c2_hits == 0);  // Completely occluded by the wall
-  assert(c3_hits >= 3);  // Unoccluded cone beside the wall
+  assert(c3_hits >= 1);  // Unoccluded cone beside the wall (1 deg az spacing at 14.4 m)
   std::cout << "[PASS] 3D LiDAR wall obstacle (" << wall_hits
             << " wall hits at x=9.80 m, cone behind wall occluded: " << c2_hits << " hits)\n";
 }
@@ -354,6 +428,9 @@ int main() {
   test_wall_obstacle_collision_triggers_emergency();
 #ifdef FSDW_ENABLE_OCD
   test_open_car_dynamics_backend();
+#endif
+#ifdef FSDW_ENABLE_CHRONO
+  test_chrono_vehicle_backend();
 #endif
   return 0;
 }

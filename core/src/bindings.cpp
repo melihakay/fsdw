@@ -389,4 +389,7 @@ PYBIND11_MODULE(_fsdw_core, m) {
         return py::bytes(o.lidar_pointcloud2_bytes());
       })
       .def("race_summary", &Orchestrator::race_summary);
+
+  m.def("available_dynamics_backends", &available_dynamics_backends,
+        "List compiled vehicle dynamics backends.");
 }

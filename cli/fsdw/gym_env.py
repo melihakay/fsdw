@@ -4,7 +4,7 @@ Supports:
   - `gym.make("fsdw/Trackdrive-v0", obs="cone_map", track="random", seed=7)`
   - `obs`: "state" | "cone_map" | "mock_perception"
   - `track`: "random" (procedural closed-loop FS track from seed) or path to track YAML
-  - `dynamics`: "single-track-mf" (default for fast RL) | "open-car-dynamics"
+  - `dynamics`: "single-track-mf" (default for fast RL) | "open-car-dynamics" | "chrono-vehicle"
   - Actions in identical SI units as /fsdw/control/command: [steering_angle_rad, acceleration_m_s2]
   - Vectorized multi-env runner `FsdwVecEnv` over multiple in-process C++20 Orchestrators
 """

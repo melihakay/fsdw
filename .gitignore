@@ -17,6 +17,7 @@ ros/install/
 ros/log/
 ros/src/fsdw_msgs/
 third_party/Open-Car-Dynamics/
+third_party/chrono/
 
 # Runs, recordings, datasets, engines (never commit)
 runs/

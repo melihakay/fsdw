@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph SimCore["Layer 2: Headless C++20 Simulation Core (fsdw_core)"]
         Orch["Orchestrator (Step-Synced / Paced Clock & Delay Buffer)"]
-        Dyn["IVehicleModel (Open-Car-Dynamics RWD+LSD / single-track-mf)"]
+        Dyn["IVehicleModel (Chrono::Vehicle / Open-Car-Dynamics / single-track-mf)"]
         Race["Race Control (FSG / FS-AI Rules, Timing, AS State Machine)"]
         Sensors["Inertial & GNSS Sensor Models (1 kHz IMU, Wheel Speeds, GNSS)"]
         Lidar["Headless 3D LiDAR Ray-Caster (6-DOF Pose, Cone Frustums)"]
@@ -80,7 +80,7 @@ In step-synced mode (used by CI, benchmarks, and RL), the orchestrator owns virt
 sequenceDiagram
     participant Orch as Orchestrator
     participant Stack as Autonomy Stack / Auto-Follow / RL Policy
-    participant Dyn as IVehicleModel (OCD / single-track-mf)
+    participant Dyn as IVehicleModel (Chrono / OCD / single-track-mf)
     participant Sens as 3D LiDAR & Inertial/GNSS
     participant RC as Race Control
     participant Rec as MCAP Writer & Live Rerun
